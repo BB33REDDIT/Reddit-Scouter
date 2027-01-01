@@ -70,6 +70,7 @@
             <div id="picked" class="picked" role="region" aria-label="Picked star" hidden>
                 <button type="button" id="picked-close" aria-label="Unselect">×</button>
                 <div id="picked-item" aria-live="polite"></div>
+                <button type="button" id="btn-investigate"></button>
             </div>
             <div class="tabs" role="tablist">
                 <button type="button" role="tab" class="tab-btn" id="tab-btn-history" aria-controls="tab-history" aria-selected="true">History (<span id="tab-records-count">0</span>)</button>
@@ -84,6 +85,10 @@
     </section>
 
     <main id="results" class="wrap" hidden>
+        <div id="investigating" class="investigating" hidden>
+            <button type="button" id="btn-back">Back</button>
+            <strong id="investigating-name" role="status"></strong>
+        </div>
         <section id="tab-history" class="tab-pane history" role="tabpanel" aria-labelledby="tab-btn-history">
             <details id="filters" class="filters" open>
                 <summary>Filters</summary>
@@ -130,6 +135,7 @@
                 </div>
                 <div class="legacy-tools">
                     <div id="legacy-views" class="legacy-views" role="group" aria-label="Show">
+                        <button type="button" data-view="all" aria-pressed="false" hidden>Everything <span></span></button>
                         <button type="button" data-view="gone" aria-pressed="true">Taken down <span></span></button>
                         <button type="button" data-view="rude" aria-pressed="false">Rude <span></span></button>
                         <button type="button" data-view="both" aria-pressed="false">Rude and taken down <span></span></button>

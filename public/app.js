@@ -145,6 +145,8 @@ function initApp() {
         const item = hit ? timelineChart.data.datasets[hit.datasetIndex].data[hit.index].item : null;
         pickStar(item === picked ? null : item); // the same star again, or empty sky, unselects
     });
+    $("btn-investigate").addEventListener("click", () => investigate(picked.subreddit));
+    $("btn-back").addEventListener("click", () => history.back());
     $("picked-close").addEventListener("click", () => pickStar(null));
     $("legacy-views").addEventListener("click", (e) => {
         const button = e.target.closest("button");
@@ -218,6 +220,7 @@ function setLegacy(on) {
     legacy = on;
     document.body.classList.toggle("legacy", on);
     playLegacyClip(on);
+    stopInvestigating();
     pickStar(null);
     if (on) meteorShower();
     else endShower?.();
@@ -234,11 +237,53 @@ function setLegacy(on) {
 
 /* What legacy mode singles out, in the list and on the star chart */
 const LEGACY_VIEWS = {
+    // Only while investigating one subreddit: lists all of it, and its red stars are the ones taken down
+    all: { test: () => true, stars: wasTakenDown, label: "Missing, removed or recovered", none: "Nothing from this subreddit so far." },
     gone: { test: wasTakenDown, label: "Missing, removed or recovered", none: "Nothing deleted, removed or recovered so far." },
     rude: { test: isRude, label: "Rude", none: "No rude words so far." },
     both: { test: (item) => wasTakenDown(item) && isRude(item), label: "Rude and taken down", none: "Nothing rude was taken down so far." }
 };
 let legacyView = "gone";
+
+const isRedStar = (item) => (LEGACY_VIEWS[legacyView].stars ?? LEGACY_VIEWS[legacyView].test)(item);
+
+// The one subreddit being investigated: its constellation alone on the chart, and all of it in the list
+let investigating = null;
+let beforeInvestigating = null; // what Back returns to
+
+function investigate(sub) {
+    if (!investigating) {
+        beforeInvestigating = { view: legacyView, scroll: scrollY };
+        history.pushState({ investigating: true }, ""); // so the phone's or browser's back works too
+    }
+    investigating = sub;
+    legacyView = "all";
+    showInvestigating();
+    showTab("tab-history");
+    refreshLegacy();
+    document.querySelector(".timeline").scrollIntoView({ behavior: "instant" });
+}
+
+// Puts the view back without drawing it, for callers that redraw anyway
+function stopInvestigating() {
+    if (!investigating) return;
+    investigating = null;
+    legacyView = beforeInvestigating.view;
+    showInvestigating();
+}
+
+function showInvestigating() {
+    $("investigating").hidden = !investigating;
+    $("investigating-name").textContent = investigating ? `r/${investigating}` : "";
+    document.querySelector('#legacy-views [data-view="all"]').hidden = !investigating;
+}
+
+addEventListener("popstate", () => {
+    if (!investigating) return;
+    stopInvestigating();
+    refreshLegacy();
+    scrollTo({ top: beforeInvestigating.scroll, behavior: "instant" });
+});
 
 function setLegacyView(view) {
     legacyView = view;
@@ -255,7 +300,7 @@ function refreshLegacy() {
 
 function renderLegacyViews() {
     if (!legacy) return;
-    const items = visibleItems();
+    const items = visibleItems().filter(item => !investigating || item.subreddit === investigating);
     document.querySelectorAll("#legacy-views button").forEach(button => {
         button.setAttribute("aria-pressed", button.dataset.view === legacyView);
         button.querySelector("span").textContent = items.filter(LEGACY_VIEWS[button.dataset.view].test).length.toLocaleString();
@@ -478,6 +523,7 @@ function renderDashboard(data) {
         failed: false
     };
 
+    stopInvestigating();
     pickStar(null);
     document.body.classList.add("loaded");
     $("profile").hidden = false;
@@ -637,6 +683,7 @@ function selectAllSubreddits() {
 }
 
 function showOnlySubreddit(subName) {
+    if (investigating) return investigate(subName);
     selectedSubreddits.clear();
     selectedSubreddits.add(subName);
     updateSubredditCheckboxes();
@@ -665,6 +712,8 @@ let lit = { sub: null, at: 0 };
 function pickStar(item) {
     picked = item;
     $("picked").hidden = !item;
+    $("btn-investigate").hidden = !item || item.subreddit === investigating;
+    $("btn-investigate").textContent = item ? `Investigate r/${item.subreddit}` : "";
     $("picked-item").replaceChildren(...(item ? [renderItem(item)] : []));
     timelineChart?.draw();
 }
@@ -672,7 +721,7 @@ function pickStar(item) {
 const constellation = {
     id: "constellation",
     beforeDatasetsDraw(chart) {
-        const sub = picked?.subreddit ?? null;
+        const sub = investigating ?? picked?.subreddit ?? null;
         if (sub !== lit.sub) lit = { sub, at: performance.now() };
         if (!sub) return;
 
@@ -680,7 +729,7 @@ const constellation = {
         if (chart.$joined?.key !== key) {
             const { x, y } = chart.scales;
             const points = chart.data.datasets.flatMap(set => set.data).filter(s => s.item.subreddit === sub)
-                .map(s => ({ x: x.getPixelForValue(s.x), y: y.getPixelForValue(s.y), found: LEGACY_VIEWS[legacyView].test(s.item) }));
+                .map(s => ({ x: x.getPixelForValue(s.x), y: y.getPixelForValue(s.y), found: isRedStar(s.item) }));
             chart.$joined = { key, points, lines: joinStars(points) };
         }
         const { ctx } = chart, { lines } = chart.$joined;
@@ -703,6 +752,7 @@ const constellation = {
         ctx.beginPath();
         chart.$joined.points.filter(p => !p.found).forEach(p => { ctx.moveTo(p.x + 3, p.y); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); });
         ctx.fill();
+        if (!picked || (investigating && picked.subreddit !== investigating)) return ctx.restore();
         const { x, y } = chart.scales, date = new Date(picked.created_utc * 1000);
         ctx.strokeStyle = ctx.fillStyle;
         ctx.lineWidth = 2;
@@ -747,7 +797,8 @@ function renderTimeline(animate) {
         const d = new Date(item.created_utc * 1000);
         return { x: d.getTime(), y: d.getHours() + d.getMinutes() / 60, item };
     };
-    const stars = (type) => visibleItems().filter(item => item.created_utc && item.type === type).map(star);
+    const stars = (type) => visibleItems()
+        .filter(item => item.created_utc && item.type === type && (!investigating || item.subreddit === investigating)).map(star);
     const all = [...stars("comment"), ...stars("submission")];
     const times = all.map(s => s.x);
     timelineChart = null;
@@ -774,8 +825,8 @@ function renderTimeline(animate) {
         data: {
             datasets: legacy
                 ? [
-                    series(LEGACY_VIEWS[legacyView].label, all.filter(s => LEGACY_VIEWS[legacyView].test(s.item)), color("--gone"), 1.6),
-                    series("Everything else", all.filter(s => !LEGACY_VIEWS[legacyView].test(s.item)), color("--quiet-star"))
+                    series(LEGACY_VIEWS[legacyView].label, all.filter(s => isRedStar(s.item)), color("--gone"), 1.6),
+                    series("Everything else", all.filter(s => !isRedStar(s.item)), color("--quiet-star"))
                 ]
                 : [
                     series("Comments", all.filter(s => s.item.type === "comment"), color("--comments")),
@@ -932,7 +983,7 @@ function filterItems() {
             }
         }
 
-        if (!selectedSubreddits.has(item.subreddit)) return false;
+        if (investigating ? item.subreddit !== investigating : !selectedSubreddits.has(item.subreddit)) return false;
 
         if (item.created_utc) {
             if (dateStart && item.created_utc < dateStart) return false;
@@ -997,7 +1048,7 @@ function renderFilterBadges() {
         });
     }
     const totalSubs = Object.keys(rawSubreddits).length;
-    if (selectedSubreddits.size < totalSubs) {
+    if (!investigating && selectedSubreddits.size < totalSubs) {
         const label = selectedSubreddits.size === 1
             ? `r/${[...selectedSubreddits][0]}`
             : `${selectedSubreddits.size} of ${totalSubs} subreddits`;
