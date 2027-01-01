@@ -102,20 +102,17 @@ body:is(.loaded, .waiting) #moon {
 .masthead {
     position: relative;
     display: grid;
-    grid-template: "brand keys" auto "title title" 1fr "form form" auto "state state" auto "hint hint" 1fr / 1fr auto;
+    grid-template: "brand keys" auto "title title" 1fr "form form" auto "state state" auto ". ." 1fr / 1fr auto;
     gap: 1.25rem;
     min-height: 100dvh;
     padding-block: 1.25rem;
 }
 .brand { grid-area: brand; font-weight: 800; font-size: 1.125rem; line-height: 1.95rem; transition: padding-left 1.1s var(--settle); }
 .masthead h1 { grid-area: title; align-self: end; max-width: 8em; font-size: clamp(2.75rem, 8cqw, 5.5rem); letter-spacing: -.03em; line-height: 1; }
-.search-form { grid-area: form; display: grid; grid-template: "user go" auto "arch arch" auto / minmax(0, 1fr) auto; gap: 1.25rem 1.25rem; align-items: end; max-width: 34rem; }
+.search-form { grid-area: form; display: grid; grid-template: "user go" auto / minmax(0, 1fr) auto; column-gap: 1.25rem; align-items: end; max-width: 34rem; }
 .search-form .btn-primary { grid-area: go; padding-inline: 1.25rem; border-radius: 2rem; }
-.archive-toggle { grid-area: arch; color: var(--dim); font-size: .875rem; cursor: pointer; }
-body:is(.loaded, .waiting) .archive-toggle { display: none; }
 .keys { grid-area: keys; align-self: center; }
 .loading, .masthead .error { grid-area: state; max-width: 44rem; }
-.hint { grid-area: hint; max-width: 46ch; color: var(--dim); }
 
 /* The username is written straight onto the sky, on a thin horizon line */
 .username-field {
@@ -145,7 +142,7 @@ body:is(.loaded, .waiting) .masthead {
 body:is(.loaded, .waiting) .brand { padding-left: 2.625rem; }
 body:is(.loaded, .waiting) .search-form { grid-template: "user go" auto / minmax(0, 1fr) auto; column-gap: 1.75rem; align-items: center; max-width: none; }
 body:is(.loaded, .waiting) .username-field { font-size: 1.25rem; }
-body:is(.loaded, .waiting) :is(.masthead h1, .hint) { display: none; }
+body:is(.loaded, .waiting) .masthead h1 { display: none; }
 .loaded:not(.waiting) .masthead { padding-bottom: 0; }
 
 /* Blood moon: legacy mode, see handleMoonClick() in app.js */
@@ -217,10 +214,9 @@ main { padding-block: 1.5rem 9rem; } /* the loader floats over the end */
 .filters { grid-area: 1 / 2; position: sticky; top: 1rem; max-height: calc(100vh - 8rem); overflow-y: auto; background: var(--tint); border-radius: 4px; }
 .filters summary { display: none; padding: .75rem 1rem; font-weight: 600; cursor: pointer; }
 .filters-body { display: grid; gap: 1rem; padding: 1rem; }
-.filters label:not(.check, .sub-item), dialog label { display: grid; gap: .25rem; font-weight: 600; font-size: .875rem; }
+.filters label:not(.sub-item), dialog label { display: grid; gap: .25rem; font-weight: 600; font-size: .875rem; }
 .filters :is(input:not([type="checkbox"]), select), dialog input { width: 100%; min-width: 0; font-weight: 400; font-size: 1rem; }
 .date-range { display: grid; gap: 1rem; }
-.check { display: flex; align-items: center; gap: .5rem; }
 
 fieldset { border: 0; padding: 0; min-width: 0; }
 legend { padding: 0; font-weight: 600; font-size: .875rem; }
@@ -322,7 +318,6 @@ dialog small { font-weight: 400; }
     .filters summary { display: list-item; }
     .filters-body { grid-template-columns: 1fr 1fr; padding-top: 0; }
     .date-range { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; }
-    .check { align-self: end; min-height: 2.5rem; }
     fieldset { grid-column: 1 / -1; }
     .sub-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); column-gap: 1.5rem; max-height: 9rem; }
     .history-bar p { flex-basis: 100%; }

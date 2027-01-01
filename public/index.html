@@ -25,10 +25,6 @@
                     <span aria-hidden="true">u/</span>
                     <input type="text" id="search-username" aria-label="Reddit username" placeholder="username" required autofocus autocomplete="off" autocapitalize="none" spellcheck="false">
                 </label>
-                <label class="check archive-toggle">
-                    <input type="checkbox" id="include-archives" checked>
-                    <span>Also check archives for deleted/removed items</span>
-                </label>
                 <button type="submit" id="btn-search-submit" class="btn-primary">Look up</button>
             </form>
 
@@ -40,8 +36,6 @@
                 <button type="button" id="leave-game" class="btn-primary" hidden></button>
             </div>
             <p id="search-error" class="error" role="alert" hidden></p>
-
-            <p class="hint">Loads their newest 500 posts and comments, then lets you choose how many more. Filter the history and export it as CSV or JSON.</p>
         </div>
 
         <div id="profile" class="wrap profile" hidden>
@@ -107,13 +101,6 @@
                     <label>Minimum score
                         <input type="number" id="filter-score" placeholder="Any" step="1">
                     </label>
-                    <fieldset>
-                        <legend>Deletion &amp; archives</legend>
-                        <label class="check">
-                            <input type="checkbox" id="filter-deleted-only">
-                            Deleted, removed, or recovered only
-                        </label>
-                    </fieldset>
                     <fieldset>
                         <legend>Subreddits</legend>
                         <div class="sub-actions">

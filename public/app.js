@@ -91,7 +91,6 @@ function initApp() {
         dateEnd = e.target.value ? new Date(`${e.target.value}T23:59:59`).getTime() / 1000 : null;
         applyFiltersAndRender();
     });
-    $("filter-deleted-only").addEventListener("change", applyFiltersAndRender);
     $("sort-select").addEventListener("change", (e) => {
         sortBy = e.target.value;
         applyFiltersAndRender();
@@ -190,7 +189,6 @@ function setLegacy(on) {
     if (on) meteorShower();
     else endShower?.();
     setMoonPhase(on ? 0.5 : moonTonight()); // eclipses only happen at full moon
-    $("filter-deleted-only").checked = on;
     if (!profileData) return;
 
     const allSelected = Object.keys(rawSubreddits).every(sub => selectedSubreddits.has(sub));
@@ -280,7 +278,7 @@ async function handleSearchSubmit(e) {
     };
     $("btn-search-submit").disabled = true;
     $("search-error").hidden = true;
-    $("load-status").textContent = `Loading u/${username}'s newest posts and comments. This can take a minute or two.`;
+    $("load-status").textContent = `Loading u/${username}. This can take a minute or two.`;
     $("search-loading").hidden = false;
     showElapsed();
     const stopMoon = spinMoon($("loading-moon"));
@@ -288,8 +286,7 @@ async function handleSearchSubmit(e) {
     const gameTimer = setTimeout(openGame, 1500); // quick lookups skip the game
 
     try {
-        const includeArchives = $("include-archives").checked;
-        const data = await lookUp(username, includeArchives).finally(() => {
+        const data = await lookUp(username).finally(() => {
             clearInterval(timer);
             clearTimeout(gameTimer);
             stopMoon();
@@ -311,10 +308,10 @@ async function handleSearchSubmit(e) {
 }
 
 // Fetches the newest batch only, so there is something to read while the rest loads
-async function lookUp(username, includeArchives) {
+async function lookUp(username) {
     let response;
     try {
-        response = await fetch(`/api/analyze?username=${encodeURIComponent(username)}&limit=100&include_archives=${includeArchives ? 1 : 0}`);
+        response = await fetch(`/api/analyze?username=${encodeURIComponent(username)}&limit=100`);
     } catch {
         throw new Error("can't reach the local server. Check that server.py is still running.");
     }
@@ -403,10 +400,6 @@ function renderDashboard(data) {
     target = FIRST_TARGET;
     renderTotals(true);
     resetFilters();
-    if (legacy) {
-        $("filter-deleted-only").checked = true;
-        applyFiltersAndRender();
-    }
     showTab("tab-history");
 }
 
@@ -571,7 +564,6 @@ function resetFilters() {
     minScore = null;
     ["filter-keyword", "filter-date-start", "filter-date-end", "filter-score"].forEach(id => { $(id).value = ""; });
     $("filter-type").value = "all";
-    $("filter-deleted-only").checked = false;
     selectedSubreddits.clear();
     selectAllSubreddits();
     applyFiltersAndRender();
@@ -758,8 +750,6 @@ function applyFiltersAndRender() {
 }
 
 function filterItems() {
-    const showDeletedOnly = $("filter-deleted-only").checked;
-
     const items = visibleItems();
     filteredItems = items.filter(item => {
         if (currentType === "submissions" && item.type !== "submission") return false;
@@ -784,7 +774,7 @@ function filterItems() {
 
         if (minScore !== null && (item.score || 0) < minScore) return false;
 
-        if (showDeletedOnly && !wasTakenDown(item)) {
+        if (legacy && !wasTakenDown(item)) {
             return false;
         }
 
@@ -862,9 +852,6 @@ function renderFilterBadges() {
             minScore = null;
         });
     }
-    if ($("filter-deleted-only").checked) {
-        addBadge("Deleted or removed", () => { $("filter-deleted-only").checked = false; });
-    }
 }
 
 function renderHistoryList(atLeast = 0) {
@@ -872,15 +859,14 @@ function renderHistoryList(atLeast = 0) {
     shownCount = 0;
 
     if (filteredItems.length === 0) {
+        const nothingGone = legacy && !$("active-filter-badges").childElementCount;
         $("posts-list-container").innerHTML = `
             <div class="empty">
-                <p>${legacy && $("filter-deleted-only").checked
-                    ? "Nothing deleted, removed or recovered matches in what's loaded so far."
-                    : "Nothing matches these filters."}</p>
-                <button type="button">Clear all filters</button>
+                <p>${nothingGone ? "Nothing deleted, removed or recovered so far." : "Nothing matches these filters."}</p>
+                ${nothingGone ? "" : '<button type="button">Clear all filters</button>'}
             </div>
         `;
-        $("posts-list-container").querySelector("button").addEventListener("click", resetFilters);
+        $("posts-list-container").querySelector("button")?.addEventListener("click", resetFilters);
     } else {
         appendItems(filteredItems.slice(0, atLeast));
     }
@@ -984,7 +970,6 @@ async function loadOlder() {
         const last = listed.reduce((a, b) => !a || itemTime(b) <= itemTime(a) ? b : a, null);
         if (last) params.set("after", `${type === "submission" ? "t3" : "t1"}_${last.id}`);
         params.set("listed", listed.length);
-        params.set("include_archives", metadata.include_archives === false ? 0 : 1);
     }
 
     try {
@@ -1087,15 +1072,14 @@ function renderLoader() {
 
     // How far back the history is complete: as far as the type that reaches back least
     const reached = Math.max(...unfinishedTypes().map(oldestItem).filter(Boolean).map(itemTime), 0);
-    const since = reached ? ` back to ${new Date(reached * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}` : "";
+    const since = reached ? `Complete back to ${new Date(reached * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}.` : "";
     const missing = Object.keys(metadata.archive_errors || {}).length ? " Some may be missing: see the archive notice." : "";
     const place = [older.submission, older.comment].some(page => page.source === "archive") ? "The archives" : "Reddit";
     const held = filteredItems.length - readyItems().length;
-    const waiting = held ? ` ${held.toLocaleString()} older ${held === 1 ? "item shows" : "items show"} up once the gap before ${held === 1 ? "it" : "them"} is loaded.` : "";
+    const waiting = held ? ` ${held.toLocaleString()} older waiting.` : "";
     const text = ended ? `That's everything the sources have.${missing}`
         : older.failed ? `${place} didn't answer.`
-        : loading ? `Loaded newest first, complete${since || " so far"}.${count >= target ? " Stopping after this batch." : ""}${waiting}`
-        : `Loaded newest first, complete${since || " so far"}. There is more to load.${waiting}`;
+        : since + waiting + (loading && count >= target ? " Stopping…" : "");
     if ($("loader-text").textContent !== text) $("loader-text").textContent = text;
     $("loader-seconds").textContent = older.busy
         ? `Fetching ${older.type === "submission" ? "posts" : "comments"}, ${Math.round((Date.now() - older.since) / 1000)}s`
