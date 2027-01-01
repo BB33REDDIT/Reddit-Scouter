@@ -44,6 +44,10 @@ const RUDE_WORDS = [
 
 const $ = (id) => document.getElementById(id);
 
+// Math.min(...list) crashes on very long lists
+const lowest = (list) => list.reduce((a, b) => Math.min(a, b), Infinity);
+const highest = (list) => list.reduce((a, b) => Math.max(a, b), -Infinity);
+
 function escapeHtml(str) {
     if (str === null || str === undefined) return "";
     return String(str)
@@ -667,8 +671,8 @@ function renderSubredditFilter() {
     if (timestamps.length > 0) {
         // en-CA formats as YYYY-MM-DD, which is what date inputs take
         const toInputDate = (t) => new Date(t * 1000).toLocaleDateString("en-CA");
-        const first = toInputDate(Math.min(...timestamps));
-        const last = toInputDate(Math.max(...timestamps));
+        const first = toInputDate(lowest(timestamps));
+        const last = toInputDate(highest(timestamps));
         [$("filter-date-start"), $("filter-date-end")].forEach(input => {
             input.min = first;
             input.max = last;
@@ -829,8 +833,8 @@ function renderTimeline(animate) {
     const times = all.map(s => s.x);
     timelineChart = null;
     if (times.length === 0) return;
-    const first = Math.min(...times);
-    const last = Math.max(...times);
+    const first = lowest(times);
+    const last = highest(times);
     const span = Math.max(last - first, investigating ? 1 : 86400000);
 
     const css = getComputedStyle(document.documentElement);
@@ -1004,7 +1008,7 @@ function showSearchedStar() {
     const timeline = document.querySelector(".timeline");
     const found = currentKeyword ? (timelineChart.$joined?.points ?? []).filter(p => hasKeyword(p.item)) : [];
     const inView = (p) => p.x > timeline.scrollLeft && p.x < timeline.scrollLeft + timeline.clientWidth;
-    if (found.length && !found.some(inView)) timeline.scrollLeft = Math.max(...found.map(p => p.x)) - timeline.clientWidth / 2;
+    if (found.length && !found.some(inView)) timeline.scrollLeft = highest(found.map(p => p.x)) - timeline.clientWidth / 2;
 }
 
 function hasKeyword(item) {
@@ -1084,13 +1088,15 @@ function renderFilterBadges() {
         });
     }
     const totalSubs = Object.keys(rawSubreddits).length;
-    if (!investigating && selectedSubreddits.size < totalSubs) {
-        const label = selectedSubreddits.size === 1
-            ? `r/${[...selectedSubreddits][0]}`
-            : `${selectedSubreddits.size} of ${totalSubs} subreddits`;
+    // Subreddits only red moon mode lists can still be selected after it is turned off
+    const selected = Object.keys(rawSubreddits).filter(sub => selectedSubreddits.has(sub));
+    if (!investigating && selected.length < totalSubs) {
+        const label = selected.length === 1
+            ? `r/${selected[0]}`
+            : `${selected.length} of ${totalSubs} subreddits`;
         addBadge(label, selectAllSubreddits);
-        if (legacy && selectedSubreddits.size === 1) {
-            const sub = [...selectedSubreddits][0];
+        if (legacy && selected.length === 1) {
+            const sub = selected[0];
             const open = document.createElement("button");
             open.type = "button";
             open.className = "open-constellation";
@@ -1245,6 +1251,7 @@ async function loadOlder() {
             metadata.archive_errors = { ...(metadata.archive_errors || {}), ...warnings };
             renderArchiveStatus();
         }
+        if (page.source === "reddit") page.redditFailed = false;
         const known = new Set(combinedItems.filter(item => item.type === type).map(item => item.id));
         const fresh = items.filter(item => !known.has(item.id));
         if (fresh.length) {
@@ -1267,9 +1274,11 @@ async function loadOlder() {
         await new Promise(resolve => setTimeout(resolve, 1000)); // be gentle with the source
     } catch (error) {
         console.error("Loading older items failed:", error);
-        if (page.source === "reddit") {
+        // "Try again" asks Reddit once more; if that fails too, the archives take over
+        if (page.source === "reddit" && page.redditFailed) {
             page.source = "archive";
         } else {
+            page.redditFailed ||= page.source === "reddit";
             state.failed.add(type);
         }
     } finally {
@@ -1301,7 +1310,7 @@ function addItems(type, fresh) {
         profileData.link_karma = score(rawSubmissions);
         profileData.comment_karma = score(rawComments);
         profileData.total_karma = profileData.link_karma + profileData.comment_karma;
-        profileData.created_utc = Math.min(...combinedItems.map(itemTime).filter(Boolean));
+        profileData.created_utc = lowest(combinedItems.map(itemTime).filter(Boolean));
     }
 
     rawSubreddits = tallySubreddits();
@@ -1338,8 +1347,9 @@ function renderLoader() {
     // How far back the history is complete: as far as the type that reaches back least
     const reached = Math.max(...unfinishedTypes().map(oldestItem).filter(Boolean).map(itemTime), 0);
     const since = reached ? `Complete back to ${new Date(reached * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}.` : "";
-    const missing = Object.keys(metadata.archive_errors || {}).length ? " Some may be missing: see the archive notice." : "";
-    const place = [older.submission, older.comment].some(page => page.source === "archive") ? "The archives" : "Reddit";
+    const missing = (Object.keys(metadata.archive_errors || {}).length ? " Some may be missing: see the archive notice." : "")
+        + ([older.submission, older.comment].some(page => page.redditFailed) ? " Reddit stopped answering, so some of its items may be missing." : "");
+    const place = [...older.failed].some(type => older[type].source === "archive") ? "The archives" : "Reddit";
     const held = filteredItems.length - readyItems().length;
     const waiting = held ? ` ${held.toLocaleString()} older waiting.` : "";
     const text = ended ? `That's everything the sources have.${missing}`
@@ -1403,7 +1413,7 @@ function renderItem(item) {
             <p class="item-meta">${statusBadge}${isPost
                 ? `Posted in ${sub}, ${escapeHtml(date)}`
                 : `Commented in ${sub}, ${escapeHtml(date)}, ${item.link_title ? `on ${link(escapeHtml(item.link_title), "")}` : link("view on Reddit", "")}`}${sourceText}</p>
-            ${isPost && item.url && !item.is_self ? `<a class="item-out" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.url)}</a>` : ""}
+            ${isPost && /^https?:\/\//i.test(item.url) && !item.is_self ? `<a class="item-out" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.url)}</a>` : ""}
             ${text ? `<div class="item-body">${highlightKeyword(text, currentKeyword)}</div>` : ""}
             ${itemArchiveLinks(item.permalink)}
         </div>

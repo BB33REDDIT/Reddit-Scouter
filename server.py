@@ -311,7 +311,7 @@ class RedditScraper:
             url = self._build_archive_url(backend, username, kind, before=before, size=size)
             print(f"Fetching {label} {kind} page {page}: {url}")
             res, code = self.fetch_url(url, headers, max_retries=2, timeout=timeout)
-            if res is None or not isinstance(res.get("data"), list):
+            if not isinstance(res, dict) or not isinstance(res.get("data"), list):
                 detail = self._last_error_detail or (
                     res.get("error") if isinstance(res, dict) and res.get("error") else f"HTTP {code}"
                 )
@@ -381,7 +381,8 @@ class RedditScraper:
 
         if not merged.get("permalink") and incoming.get("permalink"):
             merged["permalink"] = incoming["permalink"]
-        if (merged.get("score") or 0) == 0 and (incoming.get("score") or 0) != 0:
+        # An archive may not know the score, but a 0 from Reddit is real
+        if "Reddit" not in (existing.get("sources") or []) and (merged.get("score") or 0) == 0 and (incoming.get("score") or 0) != 0:
             merged["score"] = incoming["score"]
         return merged
 
@@ -503,7 +504,7 @@ class RedditScraper:
             url = self._build_archive_url(backend, username, kind, before=before, size=100)
             timeout = self.ARCHIVE_TIMEOUTS.get(backend, 30)
             res, code = self.fetch_url(url, self.get_headers(), max_retries=2, timeout=timeout)
-            if res is None or not isinstance(res.get("data"), list):
+            if not isinstance(res, dict) or not isinstance(res.get("data"), list):
                 detail = self._last_error_detail or (
                     res.get("error") if isinstance(res, dict) and res.get("error") else f"HTTP {code}"
                 )
@@ -552,7 +553,7 @@ class RedditScraper:
         endpoint = "submitted" if kind == "submission" else "comments"
         url = f"https://{host}/user/{user}/{endpoint}.json?limit=100&after={after or ''}"
         res, _ = self.fetch_url(url, self.get_headers(token), max_retries=2)
-        children = res.get("data", {}).get("children") if res else None
+        children = res.get("data", {}).get("children") if isinstance(res, dict) else None
         if children is None:
             return None
         items = [parser(child["data"], "Reddit") for child in children if "data" in child]
@@ -725,6 +726,11 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=PUBLIC_DIR, **kwargs)
 
+    def end_headers(self):
+        # Every version runs on the same address, so the browser must check for newer files
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def _send_json(self, status_code, payload):
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status_code)
@@ -738,7 +744,9 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
         # The host check stops a foreign domain that has been pointed at this computer
-        if host.rsplit(":", 1)[0] in ("localhost", "127.0.0.1") and origin in (None, f"http://{host}"):
+        # Browsers leave Origin out for images and links, but still say which kind of site is asking
+        other_site = self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")
+        if not other_site and host.rsplit(":", 1)[0] in ("localhost", "127.0.0.1") and origin in (None, f"http://{host}"):
             return False
         self._send_json(403, {"error": "Only the app itself can use this"})
         return True

@@ -51,10 +51,10 @@ class Test(unittest.TestCase):
         own = f"localhost:{self.httpd.server_port}"
         keys = json.dumps({"client_id": "id", "client_secret": "secret", "user_agent": ""})
 
-        def status(method, path, host=own, origin=None):
+        def status(method, path, host=own, origin=None, site=None):
             conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=5)
             self.addCleanup(conn.close)
-            conn.request(method, path, keys if method == "POST" else None, {"Host": host, **({"Origin": origin} if origin else {})})
+            conn.request(method, path, keys if method == "POST" else None, {"Host": host, **({"Origin": origin} if origin else {}), **({"Sec-Fetch-Site": site} if site else {})})
             reply = conn.getresponse()
             self.assertIsNone(reply.getheader("Access-Control-Allow-Origin"))
             return reply.status
@@ -62,14 +62,37 @@ class Test(unittest.TestCase):
         for path in ("/api/settings", "/api/older", "/api/analyze?username=bob"):
             self.assertEqual(status("GET", path, origin="https://evil.example"), 403, path)
             self.assertEqual(status("GET", path, host="evil.example"), 403, path)
+            self.assertEqual(status("GET", path, site="cross-site"), 403, path)
         for origin in ("https://evil.example", "null", "http://localhost:1"):
             self.assertEqual(status("POST", "/api/settings", origin=origin), 403, origin)
         self.assertEqual(server.load_config(), {})
 
         for host in (own, own.replace("localhost", "127.0.0.1")):
             self.assertEqual(status("GET", "/api/settings", host=host), 200)
+            self.assertEqual(status("GET", "/api/settings", host=host, site="same-origin"), 200)
             self.assertEqual(status("POST", "/api/settings", host=host, origin=f"http://{host}"), 200)
         self.assertEqual(server.load_config()["client_id"], "id")
+
+    def test_browsers_check_for_newer_files(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/app.js")
+        self.assertEqual(conn.getresponse().getheader("Cache-Control"), "no-cache")
+
+    def test_a_live_score_of_zero_is_kept(self):
+        def copy(source, score):
+            return {"id": "a", "body": "hi", "score": score, "created_utc": 5.0, "sources": [source]}
+
+        merge = server.RedditScraper._merge_item
+        self.assertEqual(merge(copy("Reddit", 0), copy("PullPush", 1), "comment")["score"], 0)
+        self.assertEqual(merge(copy("Arctic Shift", 0), copy("PullPush", 7), "comment")["score"], 7)
+
+    def test_an_answer_that_is_a_list_counts_as_a_failure(self):
+        scraper = server.RedditScraper()
+        with mock.patch.object(scraper, "fetch_url", return_value=([], 200)):
+            self.assertIn("PullPush", scraper.analyze_user("bob", 100)["metadata"]["archive_errors"])
+            self.assertIsNone(scraper.fetch_older("bob", "comment", "archive"))
+            self.assertIsNone(scraper.fetch_older("bob", "comment", "reddit"))
 
     def test_older_tells_the_end_of_a_history_from_a_failure(self):
         ask = "/api/older?username=bob&kind=comment&source=archive&before=1700000000"
