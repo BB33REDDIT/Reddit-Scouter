@@ -197,5 +197,4 @@ function bloodTo(target) {
 }
 
 setMoonPhase(moonTonight());
-document.querySelectorAll(".limit canvas").forEach(canvas => renderMoon(canvas, Number(canvas.dataset.phase)));
 startSky();

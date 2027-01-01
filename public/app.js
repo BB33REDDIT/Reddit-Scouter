@@ -15,11 +15,12 @@ let dateEnd = null;
 let minScore = null;
 let sortBy = "date-newest";
 
-let currentPage = 1;
-const itemsPerPage = 25;
+const rowsPerStep = 25;
 
-let autoLoad = true;
-let shownCount = 0; // rows on screen while auto-loading
+const FIRST_TARGET = 500; // posts and comments together
+
+let target = 0; // keep loading until this many are loaded; Infinity means everything
+let shownCount = 0; // rows on screen
 let legacy = false; // turned on by clicking the moon, see handleMoonClick()
 let older = null; // what is left to fetch for the profile on screen, see loadOlder()
 
@@ -105,11 +106,17 @@ function initApp() {
         applyFiltersAndRender();
     });
 
-    $("btn-auto").addEventListener("click", toggleAutoLoad);
-    $("btn-retry").addEventListener("click", () => {
-        older.failed = false;
-        fillHistory();
+    $("load-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        loadUpTo(visibleItems().length + Math.max(1, Math.floor(Number($("load-amount").value)) || 0));
     });
+    $("btn-load-all").addEventListener("click", () => loadUpTo(Infinity));
+    $("btn-stop").addEventListener("click", () => {
+        target = 0;
+        renderLoader();
+    });
+    $("btn-retry").addEventListener("click", () => loadUpTo(target));
+    setInterval(() => { if (older?.busy) renderLoader(); }, 1000); // the running seconds
     addEventListener("scroll", fillHistory, { passive: true });
     addEventListener("resize", fillHistory);
     document.addEventListener("visibilitychange", fillHistory);
@@ -255,9 +262,8 @@ async function handleSearchSubmit(e) {
     const gameTimer = setTimeout(openGame, 1500); // quick lookups skip the game
 
     try {
-        const limit = document.querySelector('input[name="limit"]:checked').value;
         const includeArchives = $("include-archives").checked;
-        const data = await lookUp(username, limit, includeArchives).finally(() => {
+        const data = await lookUp(username, includeArchives).finally(() => {
             clearInterval(timer);
             clearTimeout(gameTimer);
             stopMoon();
@@ -274,13 +280,15 @@ async function handleSearchSubmit(e) {
     } finally {
         $("search-loading").hidden = true;
         $("btn-search-submit").disabled = false;
+        if (older) loadNext(); // it paused for the lookup
     }
 }
 
-async function lookUp(username, limit, includeArchives = true) {
+// Fetches the newest batch only, so there is something to read while the rest loads
+async function lookUp(username, includeArchives) {
     let response;
     try {
-        response = await fetch(`/api/analyze?username=${encodeURIComponent(username)}&limit=${encodeURIComponent(limit)}&include_archives=${includeArchives ? 1 : 0}`);
+        response = await fetch(`/api/analyze?username=${encodeURIComponent(username)}&limit=100&include_archives=${includeArchives ? 1 : 0}`);
     } catch {
         throw new Error("can't reach the local server. Check that server.py is still running.");
     }
@@ -369,6 +377,7 @@ function renderDashboard(data) {
     renderTotals(true);
     resetFilters();
     showTab("tab-history");
+    target = FIRST_TARGET;
 }
 
 function cleanItem(item, type) {
@@ -696,7 +705,6 @@ function isItemDeletedOrRemoved(item) {
 
 function applyFiltersAndRender() {
     filterItems();
-    currentPage = 1;
     renderHistoryList();
 }
 
@@ -743,7 +751,7 @@ function filterItems() {
     });
 
     const total = items.length.toLocaleString();
-    const all = older.submission.done && older.comment.done ? `${total} posts and comments` : `${total} loaded so far`;
+    const all = `${total} posts and comments`;
     $("result-count").textContent = filteredItems.length === items.length
         ? all
         : `${filteredItems.length.toLocaleString()} of ${all}`;
@@ -813,7 +821,6 @@ function renderFilterBadges() {
 function renderHistoryList(atLeast = 0) {
     $("posts-list-container").innerHTML = "";
     shownCount = 0;
-    renderPaginationControls();
 
     if (filteredItems.length === 0) {
         $("posts-list-container").innerHTML = `
@@ -823,11 +830,8 @@ function renderHistoryList(atLeast = 0) {
             </div>
         `;
         $("posts-list-container").querySelector("button").addEventListener("click", resetFilters);
-    } else if (autoLoad) {
-        appendItems(readyItems().slice(0, atLeast));
     } else {
-        const startIndex = (currentPage - 1) * itemsPerPage;
-        appendItems(filteredItems.slice(startIndex, startIndex + itemsPerPage));
+        appendItems(readyItems().slice(0, atLeast));
     }
     fillHistory();
 }
@@ -865,17 +869,14 @@ function oldestItem(type) {
         item.type === type && !item.pinned && itemTime(item) && (!oldest || itemTime(item) < itemTime(oldest)) ? item : oldest, undefined);
 }
 
-// Types that still have older items to fetch and that the "Show" filter lets through
-function openTypes() {
-    if (selectedSubreddits.size === 0 && Object.keys(rawSubreddits).length) return []; // "Select none": nothing could match
-    return ["submission", "comment"].filter(type => !older[type].done && (currentType === "all" || currentType === `${type}s`));
-}
+const unfinishedTypes = () => ["submission", "comment"].filter(type => !older[type].done);
 
 /* Posts and comments load separately, so one can reach further back than the other. Rows older than
    that point wait, otherwise the next batch would push in above what you're reading. */
 function readyItems() {
     if (sortBy !== "date-newest") return filteredItems;
-    const reached = Math.max(...openTypes().map(type => oldestItem(type)).filter(Boolean).map(itemTime), 0);
+    const types = unfinishedTypes().filter(type => currentType === "all" || currentType === `${type}s`);
+    const reached = Math.max(...types.map(type => oldestItem(type)).filter(Boolean).map(itemTime), 0);
     return filteredItems.filter(item => itemTime(item) >= reached);
 }
 
@@ -884,17 +885,28 @@ function nearEnd() {
         && $("load-more").getBoundingClientRect().top < innerHeight + 800;
 }
 
-// Adds rows until the screen is full, then fetches older ones if auto-load is on
+// Adds rows until the screen is full
 function fillHistory() {
     if (!older || document.body.classList.contains("waiting")) return;
-    if (autoLoad && nearEnd()) {
-        const ready = readyItems();
-        while (shownCount < ready.length && nearEnd()) {
-            appendItems(ready.slice(shownCount, shownCount + itemsPerPage));
-        }
-        if (nearEnd() && sortBy === "date-newest") loadOlder();
+    const ready = nearEnd() ? readyItems() : [];
+    while (shownCount < ready.length && nearEnd()) {
+        appendItems(ready.slice(shownCount, shownCount + rowsPerStep));
     }
-    renderLoadStatus();
+    renderLoader();
+}
+
+function loadUpTo(count) {
+    target = count;
+    older.failed = false;
+    loadNext();
+    renderLoader();
+}
+
+const wantsMore = () => visibleItems().length < target && unfinishedTypes().length > 0;
+
+// Keeps going batch by batch, on any tab, until the target or the end. A new lookup pauses it.
+function loadNext() {
+    if (wantsMore() && !$("btn-search-submit").disabled) loadOlder();
 }
 
 async function loadOlder() {
@@ -902,12 +914,13 @@ async function loadOlder() {
     if (state.busy || state.failed) return;
     // Whichever type has reached back least goes next, so both move through time together
     const reach = (type) => { const item = oldestItem(type); return item ? itemTime(item) : Infinity; };
-    const type = openTypes().sort((a, b) => reach(b) - reach(a))[0];
-    if (!type) return;
+    const type = unfinishedTypes().sort((a, b) => reach(b) - reach(a))[0];
 
     state.busy = true;
-    renderLoadStatus();
+    state.since = Date.now();
+    state.type = type;
     const stopMoon = spinMoon($("older-moon"));
+    renderLoader();
     const page = state[type], oldest = oldestItem(type);
     const params = new URLSearchParams({ username: profileData.name, kind: type, source: page.source });
     // One second of overlap, so items posted in the same second aren't skipped
@@ -962,13 +975,16 @@ async function loadOlder() {
     } finally {
         stopMoon();
         state.busy = false;
-        if (state === older) fillHistory();
+        if (state === older) {
+            loadNext();
+            fillHistory();
+        }
     }
 }
 
 function addItems(type, fresh) {
     const allSelected = Object.keys(rawSubreddits).every(sub => selectedSubreddits.has(sub));
-    const lastShown = autoLoad && shownCount ? readyItems()[shownCount - 1] : null;
+    const lastShown = shownCount ? readyItems()[shownCount - 1] : null;
     const items = fresh.map(item => cleanItem(item, type));
     (type === "submission" ? rawSubmissions : rawComments).push(...fresh);
     combinedItems.push(...items);
@@ -992,41 +1008,42 @@ function addItems(type, fresh) {
     subList.scrollTop = scrolled;
     filterItems();
 
-    if (!autoLoad) renderPaginationControls();
-    // Only when a type had nothing loaded before can its items belong above the rows on screen
-    else if (lastShown && items.some(item => itemTime(item) > itemTime(lastShown))) renderHistoryList(shownCount);
+    // In date order new items go below the rows on screen, unless a type had nothing loaded before.
+    // In any other order they can belong anywhere.
+    if (lastShown && (sortBy !== "date-newest" || items.some(item => itemTime(item) > itemTime(lastShown)))) renderHistoryList(shownCount);
 }
 
-function toggleAutoLoad() {
-    autoLoad = !autoLoad;
-    $("btn-auto").setAttribute("aria-pressed", autoLoad);
-    if (autoLoad) {
-        older.failed = false;
-        renderHistoryList(currentPage * itemsPerPage);
-    } else {
-        currentPage = Math.max(1, Math.ceil(shownCount / itemsPerPage));
-        renderHistoryList();
-        $("tab-history").scrollIntoView();
-    }
-}
+function renderLoader() {
+    const count = visibleItems().length;
+    const ended = unfinishedTypes().length === 0;
+    const loading = !ended && !older.failed && (older.busy || wantsMore());
+    const toTarget = loading && count < target && target !== Infinity;
 
-function renderLoadStatus() {
-    const types = openTypes();
-    const fromArchive = [older.submission, older.comment].some(page => page.source === "archive");
-    const place = fromArchive ? "The archives" : "Reddit";
-    const ended = types.length === 0;
-    const waiting = autoLoad && !ended && sortBy !== "date-newest";
-    $("load-more").classList.toggle("idle", !autoLoad);
-    $("older-moon").hidden = !older.busy || ended;
-    $("btn-retry").hidden = !older.failed;
-    const text = !autoLoad ? ""
+    $("older-moon").hidden = !older.busy;
+    $("loader-count").textContent = toTarget
+        ? `${count.toLocaleString()} of ${target.toLocaleString()} loaded`
+        : `${count.toLocaleString()} loaded`;
+    $("loader-bar").hidden = !toTarget;
+    $("loader-bar").max = toTarget ? target : 1;
+    $("loader-bar").value = toTarget ? count : 0;
+
+    // How far back the history is complete: as far as the type that reaches back least
+    const reached = Math.max(...unfinishedTypes().map(oldestItem).filter(Boolean).map(itemTime), 0);
+    const since = reached ? ` back to ${new Date(reached * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}` : "";
+    const missing = Object.keys(metadata.archive_errors || {}).length ? " Some may be missing: see the archive notice." : "";
+    const place = [older.submission, older.comment].some(page => page.source === "archive") ? "The archives" : "Reddit";
+    const text = ended ? `That's everything the sources have.${missing}`
         : older.failed ? `${place} didn't answer.`
-        : selectedSubreddits.size === 0 ? "Select a subreddit to keep loading."
-        : ended ? `${place} have nothing older.`
-        : waiting ? "Sort by newest first to keep loading older ones."
-        : older.busy ? "Loading older posts and comments."
+        : loading ? `Newest first, complete${since || " so far"}.${count >= target ? " Stopping after this batch." : ""}`
+        : `Newest first, complete${since || " so far"}. There is more to load.`;
+    if ($("loader-text").textContent !== text) $("loader-text").textContent = text;
+    $("loader-seconds").textContent = older.busy
+        ? `Fetching ${older.type === "submission" ? "posts" : "comments"}, ${Math.round((Date.now() - older.since) / 1000)}s`
         : "";
-    if ($("older-text").textContent !== text) $("older-text").textContent = text;
+
+    $("load-form").hidden = loading || ended || older.failed;
+    $("btn-stop").hidden = !loading || count >= target;
+    $("btn-retry").hidden = !older.failed || ended;
 }
 
 function itemArchiveLinks(permalink) {
@@ -1091,34 +1108,6 @@ function highlightKeyword(text, keyword) {
     // Split the raw text and escape each piece, so a match can't land inside an entity like &amp;
     const regex = new RegExp(`(${keyword.replace(/[-\/\\^$*+?.()|[\]{}]/g, "\\$&")})`, "gi");
     return text.split(regex).map((part, i) => i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)).join("");
-}
-
-function renderPaginationControls() {
-    const container = $("history-pagination");
-    container.innerHTML = "";
-
-    const totalPages = Math.ceil(filteredItems.length / itemsPerPage);
-    if (autoLoad || totalPages <= 1) return;
-
-    const pageButton = (label, step, disabled) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.textContent = label;
-        btn.disabled = disabled;
-        btn.addEventListener("click", () => {
-            currentPage += step;
-            renderHistoryList();
-            $("tab-history").scrollIntoView();
-        });
-        return btn;
-    };
-    const info = document.createElement("span");
-    info.textContent = `Page ${currentPage} of ${totalPages}`;
-    container.append(
-        pageButton("Previous", -1, currentPage === 1),
-        info,
-        pageButton("Next", 1, currentPage === totalPages)
-    );
 }
 
 function triggerDownload(blob, filename) {

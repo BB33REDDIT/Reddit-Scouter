@@ -24,13 +24,6 @@
                     <span aria-hidden="true">u/</span>
                     <input type="text" id="search-username" aria-label="Reddit username" placeholder="username" required autofocus autocomplete="off" autocapitalize="none" spellcheck="false">
                 </label>
-                <fieldset class="limit">
-                    <legend>Start with this many posts and comments each</legend>
-                    <label><input type="radio" name="limit" value="100" checked><canvas data-phase="0.15" width="48" height="48" aria-hidden="true"></canvas>100</label>
-                    <label><input type="radio" name="limit" value="250"><canvas data-phase="0.25" width="48" height="48" aria-hidden="true"></canvas>250</label>
-                    <label><input type="radio" name="limit" value="500"><canvas data-phase="0.36" width="48" height="48" aria-hidden="true"></canvas>500</label>
-                    <label><input type="radio" name="limit" value="1000"><canvas data-phase="0.5" width="48" height="48" aria-hidden="true"></canvas>1,000</label>
-                </fieldset>
                 <label class="check archive-toggle">
                     <input type="checkbox" id="include-archives" checked>
                     <span>Also check archives for deleted/removed items</span>
@@ -48,7 +41,7 @@
             <p id="search-error" class="error" role="alert" hidden></p>
 
             <p id="legacy-note" class="legacy-only" role="status"></p>
-            <p class="hint">Loads their recent posts and comments, the subreddits they use and the words they repeat. Filter the history, then export it as CSV or JSON.</p>
+            <p class="hint">Loads their newest 500 posts and comments, then lets you choose how many more. Filter the history and export it as CSV or JSON.</p>
         </div>
 
         <div id="profile" class="wrap profile" hidden>
@@ -140,18 +133,12 @@
                         <option value="score-highest">Highest score</option>
                         <option value="score-lowest">Lowest score</option>
                     </select>
-                    <button type="button" id="btn-auto" aria-pressed="true" title="Load older posts and comments as you scroll">Auto-load older</button>
                     <button type="button" id="btn-export-csv">Export CSV</button>
                     <button type="button" id="btn-export-json">Export JSON</button>
                 </div>
                 <div id="active-filter-badges" class="filter-badges"></div>
                 <div id="posts-list-container"></div>
-                <div id="load-more" class="load-more">
-                    <canvas id="older-moon" width="56" height="56" aria-hidden="true" hidden></canvas>
-                    <p id="older-text" role="status"></p>
-                    <button type="button" id="btn-retry" hidden>Try again</button>
-                </div>
-                <div id="history-pagination" class="pagination"></div>
+                <div id="load-more"></div>
             </div>
         </section>
 
@@ -178,6 +165,22 @@
         <section id="tab-words" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-words" hidden>
             <p class="note">Most used words in titles, posts and comments. Pick one to see where it appears.</p>
             <ol id="word-list" class="word-list"></ol>
+        </section>
+
+        <section class="loader" aria-label="Loading more activity">
+            <canvas id="older-moon" width="56" height="56" aria-hidden="true" hidden></canvas>
+            <div class="loader-info">
+                <p><strong id="loader-count"></strong> <span id="loader-seconds" aria-hidden="true"></span></p>
+                <p id="loader-text" role="status"></p>
+            </div>
+            <form id="load-form">
+                <label>Load <input type="number" id="load-amount" min="1" step="1" value="500" required> more</label>
+                <button type="submit" class="btn-primary">Load</button>
+                <button type="button" id="btn-load-all">Load everything</button>
+            </form>
+            <button type="button" id="btn-stop" hidden>Stop</button>
+            <button type="button" id="btn-retry" hidden>Try again</button>
+            <progress id="loader-bar" aria-label="Loaded so far" hidden></progress>
         </section>
     </main>
 

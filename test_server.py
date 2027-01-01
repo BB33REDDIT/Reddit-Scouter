@@ -324,6 +324,12 @@ class HistoryTest(unittest.TestCase):
         found = self.read_everything(limit=100)
         self.assertEqual(len(found), 153)
 
+    def test_history_slightly_over_the_limit_is_not_complete(self):
+        for limit, total, duplicates in ((250, 290, 0), (500, 560, 0), (100, 150, 1)):
+            newest_first = comments(range(total))
+            self.sources([], newest_first[:duplicates] + newest_first)
+            self.assertEqual(len(self.read_everything(limit=limit)), total, limit)
+
     def test_251_to_300_live_items_at_limit_250_are_not_marked_deleted(self):
         everything = comments(range(260))
         self.sources(everything, [], reddit=everything)

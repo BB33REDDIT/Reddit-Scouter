@@ -356,7 +356,8 @@ class RedditScraper:
                 break
             time.sleep(0.8)
 
-        return items[:max_items], reached_end, error
+        # Cutting the list down to max_items means its end wasn't reached after all
+        return items[:max_items], reached_end and len(items) <= max_items, error
 
     @classmethod
     def _merge_item(cls, existing, incoming, kind):
