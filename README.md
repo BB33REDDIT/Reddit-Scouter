@@ -24,7 +24,6 @@ Click the moon five times to turn it red. Five more clicks turn it back.
 
 - **Python 3** (standard library only, nothing to `pip install`)
 - A modern web browser
-- An internet connection
 - *(Optional)* Approved Reddit API `client_id` and `client_secret` for direct Reddit lookups
 
 *(Note: The Star chart uses Chart.js and the page uses the Reddit Sans font. Both load from public CDNs.)*
