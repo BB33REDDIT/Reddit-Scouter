@@ -199,6 +199,8 @@ body.legacy { --link: #ff9076; }
 
 .timeline { grid-column: 1 / -1; position: relative; height: 17rem; min-width: 0; isolation: isolate; overflow: clip; }
 
+#star-strip { height: 100%; }
+.timeline.spread { height: 26rem; overflow: auto hidden; }
 .tabs { grid-column: 1 / -1; display: flex; gap: 1.75rem; border-bottom: 1px solid var(--rule); }
 .tab-btn { position: relative; padding-inline: 0; background: none; border: 0; border-radius: 0; color: var(--dim); }
 .tab-btn[aria-selected="true"] { color: var(--ink); }

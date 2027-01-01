@@ -261,7 +261,11 @@ function investigate(sub) {
     showInvestigating();
     showTab("tab-history");
     refreshLegacy();
-    document.querySelector(".timeline").scrollIntoView({ behavior: "instant" });
+    const timeline = document.querySelector(".timeline");
+    timeline.scrollIntoView({ behavior: "instant" });
+    // Start at the picked star, or else at the newest one
+    const from = timelineChart?.$joined?.points.find(p => p.item === picked)?.x ?? timeline.scrollWidth;
+    timeline.scrollLeft = from - timeline.clientWidth / 2;
 }
 
 // Puts the view back without drawing it, for callers that redraw anyway
@@ -274,6 +278,7 @@ function stopInvestigating() {
 
 function showInvestigating() {
     $("investigating").hidden = !investigating;
+    document.querySelector(".timeline").classList.toggle("spread", Boolean(investigating));
     $("investigating-name").textContent = investigating ? `r/${investigating}` : "";
     document.querySelector('#legacy-views [data-view="all"]').hidden = !investigating;
 }
@@ -729,7 +734,7 @@ const constellation = {
         if (chart.$joined?.key !== key) {
             const { x, y } = chart.scales;
             const points = chart.data.datasets.flatMap(set => set.data).filter(s => s.item.subreddit === sub)
-                .map(s => ({ x: x.getPixelForValue(s.x), y: y.getPixelForValue(s.y), found: isRedStar(s.item) }));
+                .map(s => ({ x: x.getPixelForValue(s.x), y: y.getPixelForValue(s.y), item: s.item, found: isRedStar(s.item) }));
             chart.$joined = { key, points, lines: joinStars(points) };
         }
         const { ctx } = chart, { lines } = chart.$joined;
@@ -752,12 +757,12 @@ const constellation = {
         ctx.beginPath();
         chart.$joined.points.filter(p => !p.found).forEach(p => { ctx.moveTo(p.x + 3, p.y); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); });
         ctx.fill();
-        if (!picked || (investigating && picked.subreddit !== investigating)) return ctx.restore();
-        const { x, y } = chart.scales, date = new Date(picked.created_utc * 1000);
+        const ringed = chart.$joined.points.find(p => p.item === picked);
+        if (!ringed) return ctx.restore();
         ctx.strokeStyle = ctx.fillStyle;
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(x.getPixelForValue(date.getTime()), y.getPixelForValue(date.getHours() + date.getMinutes() / 60), 9, 0, Math.PI * 2);
+        ctx.arc(ringed.x, ringed.y, 9, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
     }
@@ -795,17 +800,21 @@ function renderTimeline(animate) {
 
     const star = (item) => {
         const d = new Date(item.created_utc * 1000);
-        return { x: d.getTime(), y: d.getHours() + d.getMinutes() / 60, item };
+        return { x: d.getTime(), time: d.getTime(), y: d.getHours() + d.getMinutes() / 60, item };
     };
     const stars = (type) => visibleItems()
         .filter(item => item.created_utc && item.type === type && (!investigating || item.subreddit === investigating)).map(star);
     const all = [...stars("comment"), ...stars("submission")];
+    // One subreddit is often a few busy weeks between empty years, so its stars stand in order at equal
+    // distances instead, on a sky that grows with them and scrolls sideways
+    if (investigating) all.sort((a, b) => a.time - b.time).forEach((s, i) => { s.x = i; });
+    $("star-strip").style.width = investigating ? `max(100%, ${Math.min(all.length * 14, 8000)}px)` : "";
     const times = all.map(s => s.x);
     timelineChart = null;
     if (times.length === 0) return;
     const first = Math.min(...times);
     const last = Math.max(...times);
-    const span = Math.max(last - first, 86400000);
+    const span = Math.max(last - first, investigating ? 1 : 86400000);
 
     const css = getComputedStyle(document.documentElement);
     const color = (name) => css.getPropertyValue(name).trim();
@@ -814,10 +823,12 @@ function renderTimeline(animate) {
     const size = (ctx, scale) => scale * (1.6 + Math.log10(Math.abs(ctx.raw?.item.score || 0) + 1) * 1.5)
         * Math.min(1, Math.max(0.5, ctx.chart.width / 900));
     const series = (label, data, fill, scale = 1) => ({
-        label, data, backgroundColor: fill, borderWidth: 0, pointHitRadius: 6,
+        label, data, backgroundColor: fill, borderWidth: 0, pointHitRadius: investigating ? 12 : 6,
         pointRadius: (ctx) => size(ctx, scale), pointHoverRadius: (ctx) => size(ctx, scale) + 3
     });
-    const dateLabel = (x) => new Date(x).toLocaleDateString(undefined,
+    const dateLabel = (x) => investigating
+        ? all[x] && new Date(all[x].time).toLocaleDateString(undefined, { dateStyle: "medium" })
+        : new Date(x).toLocaleDateString(undefined,
         span > 120 * 86400000 ? { year: "numeric", month: "short" } : { month: "short", day: "numeric" });
 
     timelineChart = new Chart($("chart-timeline"), {
@@ -847,7 +858,7 @@ function renderTimeline(animate) {
                 x: {
                     min: first - span * 0.015, max: last + span * 0.015,
                     grid: { display: false }, border: { color: color("--rule") },
-                    ticks: { ...text, maxRotation: 0, autoSkipPadding: 24, includeBounds: false, callback: dateLabel }
+                    ticks: { ...text, maxRotation: 0, maxTicksLimit: investigating ? 60 : 11, autoSkipPadding: 24, includeBounds: false, callback: dateLabel }
                 },
                 y: {
                     min: 0, max: 24,
@@ -868,7 +879,7 @@ function renderTimeline(animate) {
                             const words = raw.item.title || raw.item.body || "";
                             return words.length > 60 ? `${words.slice(0, 60)}…` : words;
                         },
-                        footer: ([hit]) => new Date(hit.raw.x).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+                        footer: ([hit]) => new Date(hit.raw.time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
                     }
                 }
             }
