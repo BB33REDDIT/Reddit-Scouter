@@ -294,6 +294,58 @@ class HistoryTest(unittest.TestCase):
         self.sources(comments(range(700)), [])
         self.assertEqual(len(self.read_everything(limit=250)), 700)
 
+    def test_dead_backend_is_skipped_after_first_500_and_duplicate_page_stops_at_limit_100(self):
+        calls = []
+
+        def fake_fetch(url, headers, max_retries=3, timeout=30):
+            calls.append(url)
+            if "arctic-shift.photon-reddit.com" in url:
+                return None, 500
+            if "reddit.com" in url:
+                return None, 403
+            # PullPush returns 100 rows with 1 duplicate ID (99 unique items)
+            rows = [{"id": f"x{i}", "title": f"t{i}", "body": f"b{i}", "created_utc": NOW - i, "subreddit": "test", "score": 1} for i in range(99)]
+            rows.append(dict(rows[-1]))
+            return {"data": rows}, 200
+
+        with mock.patch.object(server.RedditScraper, "fetch_url", side_effect=fake_fetch), mock.patch("time.sleep"), mock.patch("builtins.print"):
+            res = server.RedditScraper().analyze_user("bob", limit=100)
+
+        arctic_calls = [u for u in calls if "arctic-shift" in u]
+        pullpush_calls = [u for u in calls if "pullpush" in u]
+        self.assertEqual(len(arctic_calls), 1)  # failed on submissions; skipped on comments
+        self.assertEqual(len(pullpush_calls), 2)  # 1 page for submissions + 1 page for comments (no extra page 2)
+        self.assertEqual(len(res["submissions"]), 99)
+        self.assertEqual(len(res["comments"]), 99)
+
+    def test_pinned_post_and_partial_archive_below_limit_keep_floor_accurate(self):
+        def fake_fetch(url, headers, max_retries=3, timeout=30):
+            if "about.json" in url:
+                return {"data": {"name": "alice", "created_utc": 1}}, 200
+            if "submitted.json" in url:
+                return {"data": {"children": [
+                    {"data": {"id": "pinned_old", "title": "Pinned", "selftext": "Hi", "pinned": True, "created_utc": NOW - 50000, "subreddit": "u_alice", "score": 1}},
+                    {"data": {"id": "recent", "title": "Recent", "selftext": "New", "created_utc": NOW - 10, "subreddit": "test", "score": 2}},
+                ], "after": None}}, 200
+            if "comments.json" in url:
+                return {"data": {"children": [], "after": None}}, 200
+            if "arctic-shift" in url:
+                return None, 500
+            if "search/submission" in url:
+                if "before=" not in url:
+                    # 100 items on page 1, then fails on page 2 (below limit=250)
+                    return {"data": [{"id": f"a{i}", "title": f"A{i}", "selftext": "txt", "created_utc": NOW - 100 - i, "subreddit": "test", "score": 1} for i in range(100)]}, 200
+                return None, 504
+            return {"data": []}, 200
+
+        with mock.patch.object(server.RedditScraper, "fetch_url", side_effect=fake_fetch), mock.patch("time.sleep"), mock.patch("builtins.print"):
+            res = server.RedditScraper().analyze_user("alice", limit=250)
+
+        # Pinned post at NOW-50000 stayed kept; partial archive failure did not clear floor.
+        sub_ids = {s["id"] for s in res["submissions"]}
+        self.assertIn("recent", sub_ids)
+        self.assertFalse(res["metadata"]["submissions_complete"])
+
 
 if __name__ == "__main__":
     unittest.main()

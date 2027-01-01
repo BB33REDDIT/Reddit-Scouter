@@ -48,6 +48,10 @@ class RedditScraper:
         "arctic_shift": "Arctic Shift",
         "pullpush": "PullPush",
     }
+    ARCHIVE_TIMEOUTS = {
+        "arctic_shift": 15,
+        "pullpush": 55,
+    }
 
     def __init__(self, config=None):
         self.config = config or {}
@@ -55,6 +59,8 @@ class RedditScraper:
         self.keys_failed = False
         self.last_older_errors = {}
         self.older_reddit = None
+        self._last_error_detail = None
+        self._dead_backends = {}
 
     def get_headers(self, token=None):
         user_agent = self.config.get("user_agent") or DEFAULT_USER_AGENT
@@ -91,6 +97,7 @@ class RedditScraper:
 
     def fetch_url(self, url, headers, max_retries=3, timeout=30):
         last_code = 500
+        self._last_error_detail = None
         for attempt in range(max_retries):
             req = urllib.request.Request(url, headers=headers)
             try:
@@ -98,16 +105,22 @@ class RedditScraper:
                     return json.loads(response.read().decode("utf-8")), response.getcode()
             except urllib.error.HTTPError as e:
                 last_code = e.code
+                body = ""
+                try:
+                    body = e.read().decode("utf-8", errors="replace")
+                except Exception:
+                    pass
                 print(f"HTTP Error for {url} (attempt {attempt + 1}/{max_retries}): {e.code} - {e.reason}")
+                if body:
+                    print(f"Response Body: {body[:150]}")
+                # Fail fast when an archive explicitly reports an outage (e.g. "Technical difficulties").
+                if "technical difficulties" in body.lower():
+                    self._last_error_detail = "Technical difficulties"
+                    return None, e.code
                 if e.code in RETRYABLE_STATUS_CODES:
                     if attempt + 1 < max_retries:
                         time.sleep(1.5 * (attempt + 1))
                     continue
-                try:
-                    body = e.read().decode("utf-8", errors="replace")
-                    print(f"Response Body: {body[:150]}")
-                except Exception:
-                    pass
                 return None, e.code
             except Exception as e:
                 last_code = 504 if "timed out" in str(e).lower() else 502
@@ -126,6 +139,9 @@ class RedditScraper:
 
     @staticmethod
     def _oldest_time(items):
+        unpinned = [it["created_utc"] for it in items if it.get("created_utc") and not it.get("pinned")]
+        if unpinned:
+            return min(unpinned)
         return min((it["created_utc"] for it in items if it.get("created_utc")), default=None)
 
     @staticmethod
@@ -178,6 +194,7 @@ class RedditScraper:
             "is_self": d.get("is_self", False),
             "thumbnail": d.get("thumbnail"),
             "over_18": d.get("over_18", False),
+            "pinned": bool(d.get("pinned") or d.get("stickied")),
             "removed_by_category": d.get("removed_by_category"),
         }
         if source_label:
@@ -266,6 +283,9 @@ class RedditScraper:
     def _scrape_listing_archive(self, backend, username, kind, parser, max_items=1000):
         """Fetch up to max_items from one archive backend. Returns (items, reached_end, error)."""
         label = self.ARCHIVE_LABELS.get(backend, backend)
+        if backend in self._dead_backends:
+            return [], False, self._dead_backends[backend]
+
         items = []
         seen_ids = set()
         before = None
@@ -273,16 +293,21 @@ class RedditScraper:
         reached_end = False
         error = None
         headers = self.get_headers()
+        timeout = self.ARCHIVE_TIMEOUTS.get(backend, 30)
 
         while len(items) < max_items:
             page += 1
             size = 100  # always a full page: a shorter one can hold nothing but the one-second overlap
             url = self._build_archive_url(backend, username, kind, before=before, size=size)
             print(f"Fetching {label} {kind} page {page}: {url}")
-            res, code = self.fetch_url(url, headers, max_retries=2, timeout=25)
+            res, code = self.fetch_url(url, headers, max_retries=2, timeout=timeout)
             if res is None or not isinstance(res.get("data"), list):
-                detail = res.get("error") if isinstance(res, dict) and res.get("error") else f"HTTP {code}"
+                detail = self._last_error_detail or (
+                    res.get("error") if isinstance(res, dict) and res.get("error") else f"HTTP {code}"
+                )
                 error = f"{label}: {detail}"
+                if not items and (self._last_error_detail == "Technical difficulties" or code == 500):
+                    self._dead_backends[backend] = error
                 break
 
             data = res["data"]
@@ -318,6 +343,10 @@ class RedditScraper:
 
             if len(data) < size:
                 reached_end = True
+                break
+            # Archives like PullPush can return duplicate IDs in a 100-row page; don't force an extra
+            # slow request on the initial 100-item load when scrolling will fetch older items cleanly.
+            if max_items <= size and page == 1 and len(items) >= int(size * 0.9):
                 break
             time.sleep(0.8)
 
@@ -455,11 +484,19 @@ class RedditScraper:
 
         for backend in self.ARCHIVE_BACKENDS:
             label = self.ARCHIVE_LABELS[backend]
+            if backend in self._dead_backends:
+                self.last_older_errors[label] = self._dead_backends[backend]
+                continue
             url = self._build_archive_url(backend, username, kind, before=before, size=100)
-            res, code = self.fetch_url(url, self.get_headers(), max_retries=2, timeout=25)
+            timeout = self.ARCHIVE_TIMEOUTS.get(backend, 30)
+            res, code = self.fetch_url(url, self.get_headers(), max_retries=2, timeout=timeout)
             if res is None or not isinstance(res.get("data"), list):
-                detail = res.get("error") if isinstance(res, dict) and res.get("error") else f"HTTP {code}"
+                detail = self._last_error_detail or (
+                    res.get("error") if isinstance(res, dict) and res.get("error") else f"HTTP {code}"
+                )
                 self.last_older_errors[label] = detail
+                if self._last_error_detail == "Technical difficulties":
+                    self._dead_backends[backend] = f"{label}: {detail}"
                 continue
             answered = True
             page = [parser(d, label) for d in res["data"]]
@@ -511,11 +548,16 @@ class RedditScraper:
         complete = bool(items) and last_page and listed + len(items) < REDDIT_LISTING_CAP
 
         trimmed = False
+        archive_answered = False
         if include_archives:
-            archived, floor, answered = self._archive_page(username, kind, parser, before)
-            if answered:
+            archived, floor, archive_answered = self._archive_page(username, kind, parser, before)
+            if archive_answered:
                 items, trimmed = self._combine(items, complete, archived, floor, kind)
-        self.older_reddit = {"reddit_done": last_page and not trimmed, "reddit_complete": complete and not trimmed}
+        self.older_reddit = {
+            "reddit_done": last_page and not trimmed,
+            "reddit_complete": complete and not trimmed,
+            "archive_answered": archive_answered,
+        }
         return items
 
     def analyze_user(self, username, limit=1000, include_archives=True):
@@ -591,12 +633,12 @@ class RedditScraper:
             archive_errors = {**sub_errs, **com_errs}
             archive_sources = list(dict.fromkeys([*sub_srcs, *com_srcs]))
             if arch_subs:
-                floor = self._oldest_time(arch_subs) if len(arch_subs) >= limit else None
+                floor = self._oldest_time(arch_subs) if not arch_sub_done else None
                 submissions, trimmed = self._combine(submissions, submissions_complete, arch_subs, floor, "submission")
                 submissions_on_reddit = submissions_complete and not trimmed
             submissions_complete = submissions_on_reddit and arch_sub_done
             if arch_coms:
-                floor = self._oldest_time(arch_coms) if len(arch_coms) >= limit else None
+                floor = self._oldest_time(arch_coms) if not arch_com_done else None
                 comments, trimmed = self._combine(comments, comments_complete, arch_coms, floor, "comment")
                 comments_on_reddit = comments_complete and not trimmed
             comments_complete = comments_on_reddit and arch_com_done

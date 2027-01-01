@@ -915,8 +915,9 @@ async function loadOlder() {
     if (page.source === "archive" && page.onReddit) params.set("reddit_complete", 1);
     if (page.source === "reddit") {
         // Reddit can only continue from an item it still lists itself, not from one an archive added
-        const listed = combinedItems.filter(item => item.type === type && item.sources?.includes("Reddit"));
-        const last = listed.reduce((a, b) => !a || itemTime(b) < itemTime(a) ? b : a, null);
+        // (and ignore pinned posts, which sit at the top of a profile with old timestamps).
+        const listed = combinedItems.filter(item => item.type === type && item.sources?.includes("Reddit") && !item.pinned);
+        const last = listed.reduce((a, b) => !a || itemTime(b) <= itemTime(a) ? b : a, null);
         if (last) params.set("after", `${type === "submission" ? "t3" : "t1"}_${last.id}`);
         params.set("listed", listed.length);
         params.set("include_archives", metadata.include_archives === false ? 0 : 1);
@@ -925,7 +926,7 @@ async function loadOlder() {
     try {
         const response = await fetch(`/api/older?${params}`);
         if (!response.ok) throw new Error(`Server returned ${response.status}`);
-        const { items, warnings, reddit_done, reddit_complete } = await response.json();
+        const { items, warnings, reddit_done, reddit_complete, archive_answered } = await response.json();
         if (state !== older) return; // another profile was opened meanwhile
         if (warnings && Object.keys(warnings).length) {
             metadata.archive_errors = { ...(metadata.archive_errors || {}), ...warnings };
@@ -940,9 +941,12 @@ async function loadOlder() {
                 page.onReddit = Boolean(reddit_complete);
             }
         }
-        // If Reddit reached its ceiling or returned nothing new, continue from the archives.
-        else if (page.source === "reddit") page.source = "archive";
-        else {
+        // If Reddit reached its ceiling or returned nothing new, continue from the archives
+        // (unless the archives already answered empty for this stretch).
+        else if (page.source === "reddit" && !(archive_answered && items.length === 0)) {
+            page.source = "archive";
+            if (reddit_done) page.onReddit = Boolean(reddit_complete);
+        } else {
             page.done = true;
             filterItems();
         }
