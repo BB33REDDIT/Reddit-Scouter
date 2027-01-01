@@ -320,6 +320,7 @@ dialog small { font-weight: 400; }
 }
 
 @media (max-width: 560px) {
+    main { padding-bottom: 14rem; } /* the loader wraps onto more rows here */
     .username-field { font-size: 1.625rem; }
     .facts { column-gap: 1.25rem; font-size: .875rem; }
     .facts div { gap: .5rem; }

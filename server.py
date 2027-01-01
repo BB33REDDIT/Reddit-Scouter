@@ -733,20 +733,23 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def end_headers(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        super().end_headers()
-
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self.end_headers()
+    def _refuse_other_sites(self):
+        """Any website open in the browser can send requests here, so the API answers only this app's own page."""
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        # The host check stops a foreign domain that has been pointed at this computer
+        if host.rsplit(":", 1)[0] in ("localhost", "127.0.0.1") and origin in (None, f"http://{host}"):
+            return False
+        self._send_json(403, {"error": "Only the app itself can use this"})
+        return True
 
     def do_GET(self):
         parsed_path = urllib.parse.urlparse(self.path)
         path = parsed_path.path
         query = urllib.parse.parse_qs(parsed_path.query)
+
+        if path.startswith("/api/") and self._refuse_other_sites():
+            return
 
         if path == "/api/analyze":
             username = query.get("username", [""])[0].strip()
@@ -823,6 +826,9 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+
+        if self._refuse_other_sites():
+            return
 
         if path == "/api/settings":
             content_length = int(self.headers.get("Content-Length", 0))

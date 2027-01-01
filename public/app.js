@@ -254,7 +254,7 @@ async function handleSearchSubmit(e) {
     };
     $("btn-search-submit").disabled = true;
     $("search-error").hidden = true;
-    $("load-status").textContent = `Loading u/${username}. Long histories can take a few minutes.`;
+    $("load-status").textContent = `Loading u/${username}'s newest posts and comments. This can take a minute or two.`;
     $("search-loading").hidden = false;
     showElapsed();
     const stopMoon = spinMoon($("loading-moon"));
@@ -374,10 +374,10 @@ function renderDashboard(data) {
     $("results").hidden = false;
 
     renderAvatar();
+    target = FIRST_TARGET;
     renderTotals(true);
     resetFilters();
     showTab("tab-history");
-    target = FIRST_TARGET;
 }
 
 function cleanItem(item, type) {
@@ -1034,8 +1034,8 @@ function renderLoader() {
     const place = [older.submission, older.comment].some(page => page.source === "archive") ? "The archives" : "Reddit";
     const text = ended ? `That's everything the sources have.${missing}`
         : older.failed ? `${place} didn't answer.`
-        : loading ? `Newest first, complete${since || " so far"}.${count >= target ? " Stopping after this batch." : ""}`
-        : `Newest first, complete${since || " so far"}. There is more to load.`;
+        : loading ? `Loaded newest first, complete${since || " so far"}.${count >= target ? " Stopping after this batch." : ""}`
+        : `Loaded newest first, complete${since || " so far"}. There is more to load.`;
     if ($("loader-text").textContent !== text) $("loader-text").textContent = text;
     $("loader-seconds").textContent = older.busy
         ? `Fetching ${older.type === "submission" ? "posts" : "comments"}, ${Math.round((Date.now() - older.since) / 1000)}s`

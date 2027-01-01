@@ -47,6 +47,30 @@ class Test(unittest.TestCase):
         self.assertEqual(save("id", ""), "secret")
         self.assertEqual(save("", ""), "")
 
+    def test_only_the_app_itself_can_use_the_api(self):
+        own = f"localhost:{self.httpd.server_port}"
+        keys = json.dumps({"client_id": "id", "client_secret": "secret", "user_agent": ""})
+
+        def status(method, path, host=own, origin=None):
+            conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=5)
+            self.addCleanup(conn.close)
+            conn.request(method, path, keys if method == "POST" else None, {"Host": host, **({"Origin": origin} if origin else {})})
+            reply = conn.getresponse()
+            self.assertIsNone(reply.getheader("Access-Control-Allow-Origin"))
+            return reply.status
+
+        for path in ("/api/settings", "/api/older", "/api/analyze?username=bob"):
+            self.assertEqual(status("GET", path, origin="https://evil.example"), 403, path)
+            self.assertEqual(status("GET", path, host="evil.example"), 403, path)
+        for origin in ("https://evil.example", "null", "http://localhost:1"):
+            self.assertEqual(status("POST", "/api/settings", origin=origin), 403, origin)
+        self.assertEqual(server.load_config(), {})
+
+        for host in (own, own.replace("localhost", "127.0.0.1")):
+            self.assertEqual(status("GET", "/api/settings", host=host), 200)
+            self.assertEqual(status("POST", "/api/settings", host=host, origin=f"http://{host}"), 200)
+        self.assertEqual(server.load_config()["client_id"], "id")
+
     def test_older_tells_the_end_of_a_history_from_a_failure(self):
         ask = "/api/older?username=bob&kind=comment&source=archive&before=1700000000"
         for answer, expected in [
