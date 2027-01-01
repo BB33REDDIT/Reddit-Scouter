@@ -136,7 +136,8 @@ function initApp() {
 }
 
 /* Easter egg: five quick clicks on the moon turn it into a blood moon and bring back the items whose
-   text is gone everywhere. Five more hide them again. A short clip says which way it went. */
+   text is gone everywhere, and the list and star chart single out everything that was deleted, removed
+   or recovered. Five more put it all back. A cat in the moon says which way it went. */
 let moonClicks = 0;
 let moonTimer = 0;
 
@@ -159,14 +160,27 @@ function showBlood() {
     bloodTo(legacy ? 1 - moonClicks / 5 : moonClicks / 5);
 }
 
+// On the home screen the cat appears in the moon; on results it rises as a moon behind the star chart
 function playLegacyClip(on) {
-    const clip = $("legacy-clip");
-    const hide = () => { clip.hidden = true; };
-    clip.onended = clip.onerror = hide;
+    const cat = $("legacy-cat"), clip = $("legacy-clip"), moon = $("moon");
+    const inMoon = !document.body.matches(".loaded, .waiting");
+    cat.className = inMoon ? "in-moon" : "";
+    cat.removeAttribute("style");
+    if (inMoon) {
+        const m = moon.getBoundingClientRect(), band = moon.parentElement.getBoundingClientRect();
+        Object.assign(cat.style, { left: `${m.left - band.left}px`, top: `${m.top - band.top}px`, width: `${m.width}px`, height: `${m.height}px` });
+        moon.after(cat);
+    } else {
+        document.querySelector(".timeline").append(cat);
+    }
+
+    const leave = () => cat.classList.remove("shown");
+    clip.onended = clip.onerror = leave;
     clip.setAttribute("aria-label", on ? "Legacy mode on" : "Legacy mode off");
     clip.src = on ? "legacy-on.mp4" : "legacy-off.mp4";
-    clip.hidden = false;
-    clip.play().catch((e) => { if (e.name !== "AbortError") hide(); }); // aborted only means the other clip took over
+    cat.getBoundingClientRect(); // settle the start position first, so it fades in from there
+    cat.classList.add("shown");
+    clip.play().catch((e) => { if (e.name !== "AbortError") leave(); }); // aborted only means the other clip took over
 }
 
 function setLegacy(on) {
@@ -176,13 +190,13 @@ function setLegacy(on) {
     if (on) meteorShower();
     else endShower?.();
     setMoonPhase(on ? 0.5 : moonTonight()); // eclipses only happen at full moon
-    $("filter-deleted-only").checked = false;
+    $("filter-deleted-only").checked = on;
     if (!profileData) return;
 
     const allSelected = Object.keys(rawSubreddits).every(sub => selectedSubreddits.has(sub));
     rawSubreddits = tallySubreddits();
     if (allSelected) Object.keys(rawSubreddits).forEach(sub => selectedSubreddits.add(sub));
-    renderTotals(false);
+    renderTotals(true);
     updateSubredditCheckboxes();
     applyFiltersAndRender();
 }
@@ -389,6 +403,10 @@ function renderDashboard(data) {
     target = FIRST_TARGET;
     renderTotals(true);
     resetFilters();
+    if (legacy) {
+        $("filter-deleted-only").checked = true;
+        applyFiltersAndRender();
+    }
     showTab("tab-history");
 }
 
@@ -451,6 +469,7 @@ function renderProfile() {
         + (metadata?.reddit_empty ? " Reddit lists nothing for this account: its history was deleted or is hidden." : "")
         + keysNote(metadata);
     renderArchiveStatus();
+    renderGoneCount();
     const user = encodeURIComponent(profileData.name);
     $("link-reddit").href = `https://www.reddit.com/user/${user}/`;
     $("link-undelete-pullpush").href = `https://undelete.pullpush.io/user/${user}`;
@@ -571,9 +590,8 @@ function renderTimeline(animate) {
         return { x: d.getTime(), y: d.getHours() + d.getMinutes() / 60, item };
     };
     const stars = (type) => visibleItems().filter(item => item.created_utc && item.type === type).map(star);
-    const posts = stars("submission");
-    const comments = stars("comment");
-    const times = [...posts, ...comments].map(s => s.x);
+    const all = [...stars("comment"), ...stars("submission")];
+    const times = all.map(s => s.x);
     timelineChart = null;
     if (times.length === 0) return;
     const first = Math.min(...times);
@@ -584,17 +602,28 @@ function renderTimeline(animate) {
     const color = (name) => css.getPropertyValue(name).trim();
     const text = { color: color("--dim"), font: { family: "Reddit Sans", size: 13 } };
     // Bigger score, bigger star; all smaller on narrow screens so they don't pile up
-    const size = (ctx) => (1.6 + Math.log10(Math.abs(ctx.raw?.item.score || 0) + 1) * 1.5)
+    const size = (ctx, scale) => scale * (1.6 + Math.log10(Math.abs(ctx.raw?.item.score || 0) + 1) * 1.5)
         * Math.min(1, Math.max(0.5, ctx.chart.width / 900));
-    const series = (label, data, fill) => ({
-        label, data, backgroundColor: fill, borderWidth: 0, pointRadius: size, pointHoverRadius: (ctx) => size(ctx) + 3, pointHitRadius: 6
+    const series = (label, data, fill, scale = 1) => ({
+        label, data, backgroundColor: fill, borderWidth: 0, pointHitRadius: 6,
+        pointRadius: (ctx) => size(ctx, scale), pointHoverRadius: (ctx) => size(ctx, scale) + 3
     });
     const dateLabel = (x) => new Date(x).toLocaleDateString(undefined,
         span > 120 * 86400000 ? { year: "numeric", month: "short" } : { month: "short", day: "numeric" });
 
     timelineChart = new Chart($("chart-timeline"), {
         type: "scatter",
-        data: { datasets: [series("Comments", comments, color("--comments")), series("Posts", posts, color("--posts"))] },
+        data: {
+            datasets: legacy
+                ? [
+                    series("Missing, removed or recovered", all.filter(s => wasTakenDown(s.item)), color("--gone"), 1.6),
+                    series("Everything else", all.filter(s => !wasTakenDown(s.item)), color("--quiet-star"))
+                ]
+                : [
+                    series("Comments", all.filter(s => s.item.type === "comment"), color("--comments")),
+                    series("Posts", all.filter(s => s.item.type === "submission"), color("--posts"))
+                ]
+        },
         options: {
             responsive: true,
             maintainAspectRatio: false,
@@ -703,16 +732,24 @@ function renderSubredditsTable() {
     });
 }
 
-function isDeletedOrRemoved(text) {
-    if (!text) return false;
-    const lower = text.toLowerCase();
-    return lower.includes("[deleted]") || lower.includes("[removed]");
+function wasTakenDown(item) {
+    return ["recovered", "deleted_or_removed"].includes(item.archived_status) || Boolean(item.removed_by_category) || isGone(item);
 }
 
-function isItemDeletedOrRemoved(item) {
-    if (item.archived_status === "recovered" || item.archived_status === "deleted_or_removed" || item.removed_by_category) return true;
-    if (item.type === "submission") return isDeletedOrRemoved(item.title) || isDeletedOrRemoved(item.selftext);
-    return isDeletedOrRemoved(item.body);
+function renderGoneCount() {
+    const line = $("gone-count"), items = visibleItems(), down = items.filter(wasTakenDown);
+    const recovered = down.filter(item => item.archived_status === "recovered").length;
+    const missing = down.filter(item => item.archived_status === "deleted_or_removed").length;
+    const parts = [
+        [missing, "not found on Reddit"],
+        [recovered, "removed but recovered"],
+        [down.length - missing - recovered, "removed with no text left"]
+    ].filter(([count]) => count).map(([count, label]) => `${count.toLocaleString()} ${label}`);
+    line.hidden = !legacy;
+    line.textContent = `${down.length.toLocaleString()} of ${items.length.toLocaleString()} are missing or removed`
+        + (parts.length ? `: ${parts.join(", ")}.` : " so far.")
+        // Without Reddit's own list there is nothing to compare with, so a low number proves nothing
+        + (profileData.synthesized ? " Reddit didn't answer, so most deletions can't be seen." : "");
 }
 
 function applyFiltersAndRender() {
@@ -747,7 +784,7 @@ function filterItems() {
 
         if (minScore !== null && (item.score || 0) < minScore) return false;
 
-        if (showDeletedOnly && !isItemDeletedOrRemoved(item)) {
+        if (showDeletedOnly && !wasTakenDown(item)) {
             return false;
         }
 
@@ -837,7 +874,9 @@ function renderHistoryList(atLeast = 0) {
     if (filteredItems.length === 0) {
         $("posts-list-container").innerHTML = `
             <div class="empty">
-                <p>Nothing matches these filters.</p>
+                <p>${legacy && $("filter-deleted-only").checked
+                    ? "Nothing deleted, removed or recovered matches in what's loaded so far."
+                    : "Nothing matches these filters."}</p>
                 <button type="button">Clear all filters</button>
             </div>
         `;

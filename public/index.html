@@ -15,7 +15,7 @@
     <header class="band">
         <canvas id="sky" aria-hidden="true"></canvas>
         <canvas id="moon" width="576" height="576" aria-hidden="true"></canvas>
-        <video id="legacy-clip" muted playsinline hidden></video>
+        <div id="legacy-cat"><video id="legacy-clip" muted playsinline></video></div>
         <div class="wrap masthead">
             <p class="brand">Reddit Scouter</p>
             <h1>Look up a Reddit user</h1>
@@ -54,6 +54,7 @@
                     <h2 id="profile-username"></h2>
                     <p id="profile-since"></p>
                     <p id="profile-source"></p>
+                    <p id="gone-count" class="gone-count" role="status" hidden></p>
                     <p id="profile-archive-status" class="archive-warning" role="status" hidden></p>
                     <p class="profile-links" aria-label="Profile and archive links">
                         <a id="link-reddit" target="_blank" rel="noopener noreferrer">Reddit</a>
