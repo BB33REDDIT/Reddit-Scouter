@@ -236,6 +236,7 @@ legend { padding: 0; font-weight: 600; font-size: .875rem; }
 #picked-close { position: absolute; top: .5rem; right: .5rem; min-height: 2.25rem; padding-inline: .75rem; }
 #btn-investigate { margin-bottom: 1rem; }
 .investigating { position: sticky; z-index: 1; top: 0; display: flex; align-items: center; gap: 1rem; padding-block: .75rem; background: var(--page); }
+.filter-badges .open-constellation { background: none; border-color: var(--link); color: var(--link); }
 .legacy-tools { display: none; margin-top: .75rem; }
 .legacy .legacy-tools { display: block; }
 .legacy-views { display: flex; flex-wrap: wrap; gap: .5rem; }

@@ -1064,6 +1064,15 @@ function renderFilterBadges() {
             ? `r/${[...selectedSubreddits][0]}`
             : `${selectedSubreddits.size} of ${totalSubs} subreddits`;
         addBadge(label, selectAllSubreddits);
+        if (legacy && selectedSubreddits.size === 1) {
+            const sub = [...selectedSubreddits][0];
+            const open = document.createElement("button");
+            open.type = "button";
+            open.className = "open-constellation";
+            open.textContent = `Open r/${sub} constellation`;
+            open.addEventListener("click", () => investigate(sub));
+            container.appendChild(open);
+        }
     }
     if (dateStart || dateEnd) {
         const from = $("filter-date-start").value;
