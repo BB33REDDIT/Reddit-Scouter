@@ -135,9 +135,9 @@ function initApp() {
     checkSettingsConfigured();
 }
 
-/* Easter egg: five quick clicks on the moon turn it into a blood moon, and the list and star chart single
-   out everything that was deleted, removed or recovered. Five more put it all back. A cat in the moon
-   says which way it went. */
+/* Easter egg: five quick clicks on the moon turn it into a blood moon and bring back the items whose
+   text is gone everywhere, and the list and star chart single out everything that was deleted, removed
+   or recovered. Five more put it all back. A cat in the moon says which way it went. */
 let moonClicks = 0;
 let moonTimer = 0;
 
@@ -193,17 +193,21 @@ function setLegacy(on) {
     $("filter-deleted-only").checked = on;
     if (!profileData) return;
 
+    const allSelected = Object.keys(rawSubreddits).every(sub => selectedSubreddits.has(sub));
+    rawSubreddits = tallySubreddits();
+    if (allSelected) Object.keys(rawSubreddits).forEach(sub => selectedSubreddits.add(sub));
     renderTotals(true);
+    updateSubredditCheckboxes();
     applyFiltersAndRender();
 }
 
-// No source still has the words, so there is nothing to show
+// Items whose text is gone are only shown in legacy mode
 function isGone(item) {
     return [item.title, item.selftext, item.body].some(text => /^\[\s*(deleted|removed)\b[^\]]*\]$/i.test((text || "").trim()));
 }
 
 function visibleItems() {
-    return combinedItems.filter(item => !isGone(item));
+    return legacy ? combinedItems : combinedItems.filter(item => !isGone(item));
 }
 
 function showTab(paneId) {
@@ -729,7 +733,7 @@ function renderSubredditsTable() {
 }
 
 function wasTakenDown(item) {
-    return ["recovered", "deleted_or_removed"].includes(item.archived_status) || Boolean(item.removed_by_category);
+    return ["recovered", "deleted_or_removed"].includes(item.archived_status) || Boolean(item.removed_by_category) || isGone(item);
 }
 
 function renderGoneCount() {
@@ -739,7 +743,7 @@ function renderGoneCount() {
     const parts = [
         [missing, "not found on Reddit"],
         [recovered, "removed but recovered"],
-        [down.length - missing - recovered, "marked as removed"]
+        [down.length - missing - recovered, "removed with no text left"]
     ].filter(([count]) => count).map(([count, label]) => `${count.toLocaleString()} ${label}`);
     line.hidden = !legacy;
     line.textContent = `${down.length.toLocaleString()} of ${items.length.toLocaleString()} are missing or removed`
@@ -1135,6 +1139,8 @@ function renderItem(item) {
         ? '<span class="item-badge">Not found on Reddit</span>'
         : item.removed_by_category
         ? `<span class="item-badge">Removed (${escapeHtml(item.removed_by_category)})</span>`
+        : isGone(item)
+        ? '<span class="item-badge">Deleted/removed</span>'
         : "";
     const sourceText = Array.isArray(item.sources) && item.sources.length ? ` · via ${escapeHtml(item.sources.join(" + "))}` : "";
 
