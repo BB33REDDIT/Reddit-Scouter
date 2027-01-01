@@ -156,15 +156,23 @@ class RedditScraper:
         return url + "&sort=desc&sort_type=created_utc"
 
     @staticmethod
+    def _number(value):
+        """Archives sometimes send null, or a number as text."""
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
     def _parse_submission(d, source_label=None):
         item = {
             "id": d.get("id"),
             "title": d.get("title", ""),
             "url": d.get("url", ""),
             "selftext": d.get("selftext", ""),
-            "score": d.get("score", 0),
+            "score": int(RedditScraper._number(d.get("score")) or 0),
             "num_comments": d.get("num_comments", 0),
-            "created_utc": d.get("created_utc"),
+            "created_utc": RedditScraper._number(d.get("created_utc")),
             "subreddit": d.get("subreddit") or "unknown",
             "permalink": d.get("permalink", ""),
             "is_self": d.get("is_self", False),
@@ -189,8 +197,8 @@ class RedditScraper:
             "link_title": d.get("link_title", d.get("title", "")),
             "link_url": d.get("link_url", ""),
             "body": d.get("body", ""),
-            "score": d.get("score", 0),
-            "created_utc": d.get("created_utc"),
+            "score": int(RedditScraper._number(d.get("score")) or 0),
+            "created_utc": RedditScraper._number(d.get("created_utc")),
             "subreddit": d.get("subreddit") or "unknown",
             "permalink": permalink,
             "parent_id": d.get("parent_id"),
@@ -531,7 +539,10 @@ class RedditScraper:
                 username, "comments", self._parse_comment, token, limit
             )
 
-        reddit_ok = bool(profile and (submissions or comments))
+        # Both lists answered and are empty: the account was wiped or its history is hidden. That is an
+        # answer, unlike a request that failed, so whatever the archives have is missing from Reddit.
+        reddit_empty = bool(profile and not submissions and not comments and submissions_complete and comments_complete)
+        reddit_ok = bool(profile and (submissions or comments)) or reddit_empty
         # Whether everything Reddit has is loaded, which scrolling needs to know to spot missing items
         submissions_on_reddit = reddit_ok and submissions_complete
         comments_on_reddit = reddit_ok and comments_complete
@@ -569,7 +580,7 @@ class RedditScraper:
                 "has_verified_email": True,
                 "synthesized": True,
             }
-        elif include_archives:
+        elif include_archives or reddit_empty:
             print("Reddit API succeeded; checking archives for deleted/removed content...")
             arch_subs, arch_sub_done, sub_errs, sub_srcs = self._scrape_all_archives(
                 username, "submission", self._parse_submission, limit
@@ -583,12 +594,12 @@ class RedditScraper:
                 floor = self._oldest_time(arch_subs) if len(arch_subs) >= limit else None
                 submissions, trimmed = self._combine(submissions, submissions_complete, arch_subs, floor, "submission")
                 submissions_on_reddit = submissions_complete and not trimmed
-                submissions_complete = submissions_on_reddit and arch_sub_done
+            submissions_complete = submissions_on_reddit and arch_sub_done
             if arch_coms:
                 floor = self._oldest_time(arch_coms) if len(arch_coms) >= limit else None
                 comments, trimmed = self._combine(comments, comments_complete, arch_coms, floor, "comment")
                 comments_on_reddit = comments_complete and not trimmed
-                comments_complete = comments_on_reddit and arch_com_done
+            comments_complete = comments_on_reddit and arch_com_done
             if archive_sources:
                 source = f"{source} + {' + '.join(archive_sources)}"
 
@@ -649,6 +660,7 @@ class RedditScraper:
                 "submissions_on_reddit": submissions_on_reddit,
                 "comments_on_reddit": comments_on_reddit,
                 "include_archives": include_archives,
+                "reddit_empty": reddit_empty,
                 "items_analyzed": total_actions,
             },
         }

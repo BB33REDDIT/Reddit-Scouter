@@ -426,7 +426,9 @@ function renderArchiveStatus() {
 
 function renderProfile() {
     $("profile-username").textContent = `u/${profileData.name}`;
-    $("profile-source").textContent = (metadata?.source ? `Source: ${metadata.source}.` : "") + keysNote(metadata);
+    $("profile-source").textContent = (metadata?.source ? `Source: ${metadata.source}.` : "")
+        + (metadata?.reddit_empty ? " Reddit lists nothing for this account: its history was deleted or is hidden." : "")
+        + keysNote(metadata);
     renderArchiveStatus();
     const user = encodeURIComponent(profileData.name);
     $("link-reddit").href = `https://www.reddit.com/user/${user}/`;

@@ -256,6 +256,40 @@ class HistoryTest(unittest.TestCase):
         self.sources(comments(range(60)), second)
         self.assertEqual(len(self.read_everything()), 140)
 
+    def test_a_wiped_account_has_everything_marked(self):
+        self.sources(comments(range(250)), comments(range(0, 250, 2)), reddit=[])
+        result = server.RedditScraper().analyze_user("bob", 100)
+        self.assertTrue(result["metadata"]["reddit_empty"])
+        self.assertEqual(result["profile"]["created_utc"], 1)  # the real join date, not a guess from the archives
+        found = self.read_everything()
+        self.assertEqual(len(found), 250)
+        self.assertEqual(self.marked(found), set(found))
+
+    def test_reddit_failing_is_not_mistaken_for_a_wiped_account(self):
+        self.sources(comments(range(50)), [], reddit=[])
+        answer = server.RedditScraper.fetch_url
+        for failing in ("submitted.json", "comments.json", ".json?"):
+            def fetch(scraper, url, *args, **kwargs):
+                return (None, 503) if failing in url else answer(scraper, url, *args, **kwargs)
+            with mock.patch.object(server.RedditScraper, "fetch_url", fetch):
+                result = server.RedditScraper().analyze_user("bob", 100)
+            self.assertFalse(result["metadata"]["reddit_empty"], failing)
+            self.assertEqual(len(result["comments"]), 50)
+            self.assertEqual(self.marked({c["id"]: c for c in result["comments"]}), set(), failing)
+
+    def test_missing_or_text_numbers_from_an_archive_do_not_crash(self):
+        odd = comments(range(4))
+        odd[0]["score"] = None
+        odd[1]["score"] = "7"
+        odd[2]["created_utc"] = str(odd[2]["created_utc"])
+        odd[3]["created_utc"] = None
+        scraper = server.RedditScraper()
+        with mock.patch.object(scraper, "fetch_url", lambda url, *a, **k: (None, 403) if "reddit.com/user" in url else ({"data": [] if "submission" in url or "posts" in url else odd}, 200)), \
+                mock.patch("builtins.print"), mock.patch("time.sleep"):
+            found = {c["id"]: c for c in scraper.analyze_user("bob", 100)["comments"]}
+        self.assertEqual([found[f"c{n}"]["score"] for n in range(4)], [0, 7, 1, 1])
+        self.assertEqual(found["c2"]["created_utc"], NOW - 2000)
+
     def test_an_archive_is_read_past_the_overlap_between_pages(self):
         self.sources(comments(range(700)), [])
         self.assertEqual(len(self.read_everything(limit=250)), 700)
