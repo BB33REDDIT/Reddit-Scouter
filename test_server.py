@@ -294,7 +294,7 @@ class HistoryTest(unittest.TestCase):
         self.sources(comments(range(700)), [])
         self.assertEqual(len(self.read_everything(limit=250)), 700)
 
-    def test_dead_backend_is_skipped_after_first_500_and_duplicate_page_stops_at_limit_100(self):
+    def test_dead_backend_is_skipped_after_first_500(self):
         calls = []
 
         def fake_fetch(url, headers, max_retries=3, timeout=30):
@@ -303,20 +303,87 @@ class HistoryTest(unittest.TestCase):
                 return None, 500
             if "reddit.com" in url:
                 return None, 403
-            # PullPush returns 100 rows with 1 duplicate ID (99 unique items)
-            rows = [{"id": f"x{i}", "title": f"t{i}", "body": f"b{i}", "created_utc": NOW - i, "subreddit": "test", "score": 1} for i in range(99)]
-            rows.append(dict(rows[-1]))
+            rows = [{"id": f"x{i}", "title": f"t{i}", "body": f"b{i}", "created_utc": NOW - i, "subreddit": "test", "score": 1} for i in range(50)]
             return {"data": rows}, 200
 
         with mock.patch.object(server.RedditScraper, "fetch_url", side_effect=fake_fetch), mock.patch("time.sleep"), mock.patch("builtins.print"):
             res = server.RedditScraper().analyze_user("bob", limit=100)
 
         arctic_calls = [u for u in calls if "arctic-shift" in u]
-        pullpush_calls = [u for u in calls if "pullpush" in u]
         self.assertEqual(len(arctic_calls), 1)  # failed on submissions; skipped on comments
-        self.assertEqual(len(pullpush_calls), 2)  # 1 page for submissions + 1 page for comments (no extra page 2)
-        self.assertEqual(len(res["submissions"]), 99)
-        self.assertEqual(len(res["comments"]), 99)
+        self.assertEqual(len(res["submissions"]), 50)
+        self.assertEqual(len(res["comments"]), 50)
+
+    def test_duplicate_page_in_one_archive_does_not_skip_items_when_both_archives_answer(self):
+        # 153 items: Arctic Shift page 1 has 5 duplicate IDs inside its newest 100 rows; PullPush misses
+        # items c95..c140 so its page 1 reaches past Arctic Shift's page 1 floor.
+        everything = comments(range(153))
+        arctic_with_dups = everything[:95] + everything[:5] + everything[95:]
+        pullpush_sparse = everything[:95] + everything[141:]
+        self.sources(arctic_with_dups, pullpush_sparse)
+        found = self.read_everything(limit=100)
+        self.assertEqual(len(found), 153)
+
+    def test_251_to_300_live_items_at_limit_250_are_not_marked_deleted(self):
+        everything = comments(range(260))
+        self.sources(everything, [], reddit=everything)
+        found = self.read_everything(limit=250)
+        self.assertEqual(len(found), 260)
+        self.assertEqual(self.marked(found), set())
+
+    def test_pinned_post_is_kept_and_never_marked_deleted(self):
+        posts = [
+            {"id": f"p{n}", "title": f"Post {n}", "selftext": f"Body {n}", "created_utc": NOW - n * 100, "subreddit": "test", "score": 1}
+            for n in range(150)
+        ]
+        pinned = {"id": "p_pin", "title": "Pinned", "selftext": "Old pinned", "pinned": True, "created_utc": NOW - 50000, "subreddit": "u_alice", "score": 10}
+        archive_posts = sorted([*posts, {k: v for k, v in pinned.items() if k != "pinned"}], key=lambda d: d["created_utc"], reverse=True)
+
+        for duplicate_at_normal_date in (False, True):
+            reddit_posts = [pinned, *posts] + ([dict(pinned)] if duplicate_at_normal_date else [])
+
+            def fake_fetch(url, headers, max_retries=3, timeout=30):
+                query = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+                if "arctic-shift" in url:
+                    return None, 500
+                if "pullpush" in url:
+                    if "/comment/" in url:
+                        return {"data": []}, 200
+                    before = int(query.get("before") or NOW + 9)
+                    return {"data": [dict(d) for d in archive_posts if d["created_utc"] < before][:100]}, 200
+                if "about.json" in url:
+                    return {"data": {"name": "alice", "created_utc": 1}}, 200
+                if "comments.json" in url:
+                    return {"data": {"children": [], "after": None}}, 200
+                start = next((i + 1 for i, d in enumerate(reddit_posts) if "t3_" + d["id"] == query.get("after")), 0)
+                page = reddit_posts[start:start + 100]
+                after = "t3_" + page[-1]["id"] if page and start + 100 < len(reddit_posts) else None
+                return {"data": {"children": [{"data": dict(d)} for d in page], "after": after}}, 200
+
+            with mock.patch.object(server.RedditScraper, "fetch_url", side_effect=fake_fetch), mock.patch("time.sleep"), mock.patch("builtins.print"):
+                result = server.RedditScraper().analyze_user("alice", 100)
+                found = {s["id"]: s for s in result["submissions"]}
+                self.assertIn("p_pin", found)
+                on_reddit = result["metadata"]["submissions_on_reddit"]
+                source = "archive" if on_reddit else "reddit"
+                done = result["metadata"]["submissions_complete"]
+                while not done:
+                    scraper = server.RedditScraper()
+                    unpinned = [s for s in found.values() if not s.get("pinned")]
+                    before = int(min(s["created_utc"] for s in unpinned)) + 1
+                    listed = [s for s in found.values() if "Reddit" in s["sources"] and not s.get("pinned")]
+                    after = "t3_" + min(reversed(listed), key=lambda s: s["created_utc"])["id"] if listed else None
+                    page = scraper.fetch_older("alice", "submission", source, before, after, listed=len(listed), reddit_complete=on_reddit)
+                    fresh = {s["id"]: s for s in page if s["id"] not in found}
+                    found.update(fresh)
+                    if scraper.older_reddit and scraper.older_reddit["reddit_done"]:
+                        source, on_reddit = "archive", scraper.older_reddit["reddit_complete"]
+                    elif not fresh and source == "reddit":
+                        source = "archive"
+                    elif not fresh:
+                        done = True
+            self.assertEqual(len(found), 151)
+            self.assertEqual(self.marked(found), set())
 
     def test_pinned_post_and_partial_archive_below_limit_keep_floor_accurate(self):
         def fake_fetch(url, headers, max_retries=3, timeout=30):

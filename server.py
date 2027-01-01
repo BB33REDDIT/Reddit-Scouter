@@ -253,6 +253,7 @@ class RedditScraper:
         headers = self.get_headers(token)
         host = "oauth.reddit.com" if token else "www.reddit.com"
         items = []
+        seen_ids = set()
         after = ""
         page = 0
         reached_end = False
@@ -270,7 +271,16 @@ class RedditScraper:
                 reached_end = True
                 break
 
-            items.extend(parser(child["data"], "Reddit") for child in children if "data" in child)
+            for child in children:
+                if "data" not in child:
+                    continue
+                parsed = parser(child["data"], "Reddit")
+                item_id = parsed.get("id")
+                if item_id and item_id in seen_ids:
+                    continue
+                if item_id:
+                    seen_ids.add(item_id)
+                items.append(parsed)
 
             after = res["data"].get("after")
             if not after:
@@ -278,7 +288,7 @@ class RedditScraper:
                 break
             time.sleep(0.5)
 
-        return items[:max_items], reached_end and len(items) < REDDIT_LISTING_CAP
+        return items[:max_items], reached_end and len(items) <= max_items and len(items) < REDDIT_LISTING_CAP
 
     def _scrape_listing_archive(self, backend, username, kind, parser, max_items=1000):
         """Fetch up to max_items from one archive backend. Returns (items, reached_end, error)."""
@@ -343,10 +353,6 @@ class RedditScraper:
 
             if len(data) < size:
                 reached_end = True
-                break
-            # Archives like PullPush can return duplicate IDs in a 100-row page; don't force an extra
-            # slow request on the initial 100-item load when scrolling will fetch older items cleanly.
-            if max_items <= size and page == 1 and len(items) >= int(size * 0.9):
                 break
             time.sleep(0.8)
 
@@ -464,9 +470,15 @@ class RedditScraper:
         reddit_floor = None if reddit_complete else cls._oldest_time(reddit_items)
         floor = max((f for f in (archive_floor, reddit_floor) if f is not None), default=None)
         kept = [
-            it for it in cls._not_below(floor, merged)
-            if "Reddit" in (it.get("sources") or []) or reddit_floor is None
-            or not it.get("created_utc") or it["created_utc"] > reddit_floor
+            it for it in merged
+            if (it.get("pinned") and "Reddit" in (it.get("sources") or []))
+            or (
+                (floor is None or not it.get("created_utc") or it["created_utc"] >= floor)
+                and (
+                    "Reddit" in (it.get("sources") or []) or reddit_floor is None
+                    or not it.get("created_utc") or it["created_utc"] > reddit_floor
+                )
+            )
         ]
         kept_ids = {it.get("id") for it in kept}
         return kept, any(it.get("id") not in kept_ids for it in reddit_items)

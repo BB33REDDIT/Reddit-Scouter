@@ -859,10 +859,10 @@ function appendItems(items) {
 
 const itemTime = (item) => Number(item.created_utc) || 0;
 
-// The oldest loaded item of a type, or undefined if there are none
+// The oldest loaded unpinned item of a type (ignoring pinned profile posts with old timestamps)
 function oldestItem(type) {
     return combinedItems.reduce((oldest, item) =>
-        item.type === type && itemTime(item) && (!oldest || itemTime(item) < itemTime(oldest)) ? item : oldest, undefined);
+        item.type === type && !item.pinned && itemTime(item) && (!oldest || itemTime(item) < itemTime(oldest)) ? item : oldest, undefined);
 }
 
 // Types that still have older items to fetch and that the "Show" filter lets through
