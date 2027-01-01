@@ -135,8 +135,8 @@ function initApp() {
     checkSettingsConfigured();
 }
 
-/* Easter egg: five quick clicks on the moon turn it into a blood moon and bring out the legacy
-   features (deleted and removed items, the archive's name, Reveddit). Five more put them away. */
+/* Easter egg: five quick clicks on the moon turn it into a blood moon and bring back the items whose
+   text is gone everywhere. Five more hide them again. A short clip says which way it went. */
 let moonClicks = 0;
 let moonTimer = 0;
 
@@ -159,10 +159,22 @@ function showBlood() {
     bloodTo(legacy ? 1 - moonClicks / 5 : moonClicks / 5);
 }
 
+function playLegacyClip(on) {
+    const clip = $("legacy-clip");
+    const hide = () => { clip.hidden = true; };
+    clip.onended = clip.onerror = hide;
+    clip.setAttribute("aria-label", on ? "Legacy mode on" : "Legacy mode off");
+    clip.src = on ? "legacy-on.mp4" : "legacy-off.mp4";
+    clip.hidden = false;
+    clip.play().catch((e) => { if (e.name !== "AbortError") hide(); }); // aborted only means the other clip took over
+}
+
 function setLegacy(on) {
     legacy = on;
     document.body.classList.toggle("legacy", on);
-    $("legacy-note").textContent = on ? "Legacy features are on. Click the moon five times to put them away." : "";
+    playLegacyClip(on);
+    if (on) meteorShower();
+    else endShower?.();
     setMoonPhase(on ? 0.5 : moonTonight()); // eclipses only happen at full moon
     $("filter-deleted-only").checked = false;
     if (!profileData) return;
@@ -175,7 +187,7 @@ function setLegacy(on) {
     applyFiltersAndRender();
 }
 
-// Items whose text is gone are only shown with the legacy features on
+// Items whose text is gone are only shown in legacy mode
 function isGone(item) {
     return [item.title, item.selftext, item.body].some(text => /^\[\s*(deleted|removed)\b[^\]]*\]$/i.test((text || "").trim()));
 }

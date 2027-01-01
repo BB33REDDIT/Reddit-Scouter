@@ -96,6 +96,65 @@ function spinMoon(canvas) {
     };
 }
 
+// One streak with a fading tail, falling to the lower right; color is "r, g, b"
+function drawMeteor(ctx, x, y, length, alpha, color) {
+    const tailX = x - length, tailY = y - length * 0.405;
+    const trail = ctx.createLinearGradient(x, y, tailX, tailY);
+    trail.addColorStop(0, `rgba(${color}, 1)`);
+    trail.addColorStop(1, `rgba(${color}, 0)`);
+    ctx.globalAlpha = Math.max(0, alpha);
+    ctx.strokeStyle = trail;
+    ctx.lineWidth = 1 + length / 130;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(tailX, tailY);
+    ctx.stroke();
+}
+
+// A few seconds of meteors across the whole window, on any screen; clicks pass through it
+let endShower = null;
+
+function meteorShower() {
+    endShower?.();
+    if (calmMotion.matches) return;
+    const canvas = document.createElement("canvas"), ctx = canvas.getContext("2d");
+    const w = innerWidth, h = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
+    canvas.className = "meteors";
+    canvas.setAttribute("aria-hidden", "true");
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    ctx.scale(dpr, dpr);
+    ctx.lineCap = "round";
+    document.body.append(canvas);
+
+    const meteors = Array.from({ length: 70 }, () => {
+        const near = Math.random() ** 2; // mostly far, small and slow; a few close, long and fast
+        return {
+            x: Math.random() * w * 1.3 - w * 0.35, y: Math.random() * h * 0.75 - h * 0.15,
+            start: Math.random() ** 0.8 * 4200, life: 1100 - near * 400, reach: 260 + near * 620, length: 70 + near * 230,
+            color: Math.random() < 0.6 ? "255, 168, 120" : "255, 240, 225"
+        };
+    });
+    const began = performance.now();
+    let frame = requestAnimationFrame(function draw(now) {
+        ctx.clearRect(0, 0, w, h);
+        let left = 0;
+        for (const m of meteors) {
+            const age = (now - began - m.start) / m.life;
+            if (age >= 1) continue;
+            left++;
+            if (age > 0) drawMeteor(ctx, m.x + age * m.reach, m.y + age * m.reach * 0.405, m.length, Math.sin(age * Math.PI), m.color);
+        }
+        if (left) frame = requestAnimationFrame(draw);
+        else endShower();
+    });
+    endShower = () => {
+        cancelAnimationFrame(frame);
+        canvas.remove();
+        endShower = null;
+    };
+}
+
 // Runs only on the home screen. On the results screen every star is a real post or comment.
 function startSky() {
     const canvas = document.getElementById("sky"), ctx = canvas.getContext("2d");
@@ -127,17 +186,8 @@ function startSky() {
 
         if (!shot && now > nextShot) shot = { x: (0.1 + Math.random() * 0.5) * w, y: Math.random() * 0.3 * h, t: now };
         if (shot) {
-            const age = (now - shot.t) / 900, x = shot.x + age * 420, y = shot.y + age * 170;
-            const trail = ctx.createLinearGradient(x, y, x - 130, y - 53);
-            trail.addColorStop(0, "#fff");
-            trail.addColorStop(1, "#fff0");
-            ctx.globalAlpha = Math.max(0, Math.sin(Math.min(1, age) * Math.PI));
-            ctx.strokeStyle = trail;
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.moveTo(x, y);
-            ctx.lineTo(x - 130, y - 53);
-            ctx.stroke();
+            const age = (now - shot.t) / 900;
+            drawMeteor(ctx, shot.x + age * 420, shot.y + age * 170, 130, Math.sin(Math.min(1, age) * Math.PI), "255, 255, 255");
             if (age >= 1) { shot = null; nextShot = now + 6000 + Math.random() * 7000; }
         }
         requestAnimationFrame(draw);

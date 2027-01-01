@@ -146,11 +146,10 @@ body:is(.loaded, .waiting) .username-field { font-size: 1.25rem; }
 body:is(.loaded, .waiting) :is(.masthead h1, .hint) { display: none; }
 .loaded:not(.waiting) .masthead { padding-bottom: 0; }
 
-/* Blood moon: the legacy features, see handleMoonClick() in app.js */
+/* Blood moon: legacy mode, see handleMoonClick() in app.js */
 body.legacy { --link: #ff9076; }
-body:not(.legacy) .legacy-only { display: none; }
-#legacy-note { grid-area: hint; align-self: end; color: var(--link); }
-body:is(.loaded, .waiting) #legacy-note { display: none; }
+.meteors { position: fixed; z-index: 2; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#legacy-clip { position: fixed; z-index: 2; top: 3.75rem; left: calc(max(0px, (100% - 75rem) / 2) + var(--gutter)); width: 7rem; height: 7rem; object-fit: cover; border-radius: 50%; pointer-events: none; animation: appear .25s ease-out; }
 .brand { user-select: none; }
 .profile-links { display: flex; flex-wrap: wrap; gap: .375rem .875rem; margin-top: .375rem; font-size: .875rem; }
 .archive-warning { color: var(--error); font-size: .875rem; margin-top: .25rem; }

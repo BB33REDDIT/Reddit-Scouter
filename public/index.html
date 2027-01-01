@@ -15,6 +15,7 @@
     <header class="band">
         <canvas id="sky" aria-hidden="true"></canvas>
         <canvas id="moon" width="576" height="576" aria-hidden="true"></canvas>
+        <video id="legacy-clip" muted playsinline hidden></video>
         <div class="wrap masthead">
             <p class="brand">Reddit Scouter</p>
             <h1>Look up a Reddit user</h1>
@@ -40,7 +41,6 @@
             </div>
             <p id="search-error" class="error" role="alert" hidden></p>
 
-            <p id="legacy-note" class="legacy-only" role="status"></p>
             <p class="hint">Loads their newest 500 posts and comments, then lets you choose how many more. Filter the history and export it as CSV or JSON.</p>
         </div>
 
