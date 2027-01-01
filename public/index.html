@@ -124,6 +124,20 @@
                     <button type="button" id="btn-export-csv">Export CSV</button>
                     <button type="button" id="btn-export-json">Export JSON</button>
                 </div>
+                <div class="legacy-tools">
+                    <div id="legacy-views" class="legacy-views" role="group" aria-label="Show">
+                        <button type="button" data-view="gone" aria-pressed="true">Taken down <span></span></button>
+                        <button type="button" data-view="rude" aria-pressed="false">Rude <span></span></button>
+                        <button type="button" data-view="both" aria-pressed="false">Rude and taken down <span></span></button>
+                    </div>
+                    <details>
+                        <summary>Rude words</summary>
+                        <label>One word or phrase per line. Jokes get caught too, so read before you judge.
+                            <textarea id="rude-words" rows="8" spellcheck="false"></textarea>
+                        </label>
+                        <button type="button" class="link" id="rude-reset">Put the original list back</button>
+                    </details>
+                </div>
                 <div id="active-filter-badges" class="filter-badges"></div>
                 <div id="posts-list-container"></div>
                 <div id="load-more"></div>

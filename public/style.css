@@ -228,6 +228,14 @@ legend { padding: 0; font-weight: 600; font-size: .875rem; }
 
 .history-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .history-bar p { flex: 1 1 12rem; font-weight: 600; }
+.legacy-tools { display: none; margin-top: .75rem; }
+.legacy .legacy-tools { display: block; }
+.legacy-views { display: flex; flex-wrap: wrap; gap: .5rem; }
+.legacy-views [aria-pressed="true"] { background: var(--link); border-color: var(--link); color: var(--on-link); }
+.legacy-views span { font-weight: 400; }
+.legacy-tools details { margin-top: .75rem; font-size: .875rem; }
+.legacy-tools summary { width: fit-content; cursor: pointer; color: var(--dim); }
+.legacy-tools textarea { display: block; width: 100%; max-width: 26rem; margin-block: .5rem; padding: .5rem .75rem; font: inherit; color: inherit; background: var(--tint); border: 1px solid var(--field-edge); border-radius: 4px; }
 .filter-badges { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
 .filter-badges:empty { display: none; }
 .filter-badges button { min-height: 2rem; padding-block: .125rem; font-size: .875rem; background: var(--tint); border-color: var(--rule); }

@@ -35,6 +35,13 @@ const STOP_WORDS = new Set([
     'any', 'very', 'too', 'also', 'people', 'reddit', 'post', 'comment', 'http', 'https', 'www', 'com', 'amp', 'deleted', 'removed'
 ]);
 
+const RUDE_WORDS = [
+    "idiot", "moron", "imbecile", "stupid", "dumbass", "jackass", "clown", "loser", "pathetic", "scum", "scumbag", "retard", "retarded",
+    "asshole", "arsehole", "bitch", "bastard", "cunt", "twat", "wanker", "prick", "dickhead", "douche", "douchebag", "whore", "slut", "faggot",
+    "fuck you", "fuck off", "fuck u", "screw you", "shut up", "stfu", "gtfo", "piece of shit", "go to hell", "kys", "kill yourself", "kill urself", "go die",
+    "chutiya", "chutiye", "madarchod", "bhenchod", "behenchod", "bhosdike", "bhosadike", "gandu", "harami", "lodu", "lavde"
+];
+
 const $ = (id) => document.getElementById(id);
 
 function escapeHtml(str) {
@@ -131,6 +138,23 @@ function initApp() {
 
     document.querySelector(".band").addEventListener("click", handleMoonClick);
 
+    $("legacy-views").addEventListener("click", (e) => {
+        const button = e.target.closest("button");
+        if (button) setLegacyView(button.dataset.view);
+    });
+    const saved = localStorage.getItem("rudeWords");
+    useRudeWords(saved === null ? RUDE_WORDS : saved.split("\n"));
+    $("rude-words").addEventListener("change", (e) => {
+        localStorage.setItem("rudeWords", e.target.value);
+        useRudeWords(e.target.value.split("\n"));
+        refreshLegacy();
+    });
+    $("rude-reset").addEventListener("click", () => {
+        localStorage.removeItem("rudeWords");
+        useRudeWords(RUDE_WORDS);
+        refreshLegacy();
+    });
+
     checkSettingsConfigured();
 }
 
@@ -197,6 +221,58 @@ function setLegacy(on) {
     renderTotals(true);
     updateSubredditCheckboxes();
     applyFiltersAndRender();
+}
+
+/* What legacy mode singles out, in the list and on the star chart */
+const LEGACY_VIEWS = {
+    gone: { test: wasTakenDown, label: "Missing, removed or recovered", none: "Nothing deleted, removed or recovered so far." },
+    rude: { test: isRude, label: "Rude", none: "No rude words so far." },
+    both: { test: (item) => wasTakenDown(item) && isRude(item), label: "Rude and taken down", none: "Nothing rude was taken down so far." }
+};
+let legacyView = "gone";
+
+function setLegacyView(view) {
+    legacyView = view;
+    refreshLegacy();
+}
+
+function refreshLegacy() {
+    if (!legacy || !profileData) return;
+    renderLegacyViews();
+    renderTimeline(false);
+    applyFiltersAndRender();
+}
+
+function renderLegacyViews() {
+    if (!legacy) return;
+    const items = visibleItems();
+    document.querySelectorAll("#legacy-views button").forEach(button => {
+        button.setAttribute("aria-pressed", button.dataset.view === legacyView);
+        button.querySelector("span").textContent = items.filter(LEGACY_VIEWS[button.dataset.view].test).length.toLocaleString();
+    });
+}
+
+let rudePattern = null; // source of a regular expression, or null when the list is empty
+let rudeItems = new WeakMap(); // remembers the answer for each item until the words change
+
+function useRudeWords(words) {
+    words = words.map(word => word.trim()).filter(Boolean);
+    $("rude-words").value = words.join("\n");
+    // Longest first, whole words only ("class" holds no insult), with an optional plural ending
+    const choices = [...words].sort((a, b) => b.length - a.length).map(word => escapeRegex(word).replace(/\s+/g, "\\s+"));
+    rudePattern = choices.length ? `(?<![\\p{L}\\p{M}\\p{N}])(?:${choices.join("|")})(?:e?s)?(?![\\p{L}\\p{M}\\p{N}])` : null;
+    rudeItems = new WeakMap();
+}
+
+// Lines starting with > quote somebody else
+const isQuote = (line) => /^\s*>/.test(line);
+
+function isRude(item) {
+    if (!rudeItems.has(item)) {
+        const own = [item.title, item.selftext, item.body].filter(Boolean).join("\n").split("\n").filter(line => !isQuote(line)).join("\n");
+        rudeItems.set(item, rudePattern !== null && new RegExp(rudePattern, "iu").test(own));
+    }
+    return rudeItems.get(item);
 }
 
 // Items whose text is gone are only shown in legacy mode
@@ -463,6 +539,7 @@ function renderProfile() {
         + keysNote(metadata);
     renderArchiveStatus();
     renderGoneCount();
+    renderLegacyViews();
     const user = encodeURIComponent(profileData.name);
     $("link-reddit").href = `https://www.reddit.com/user/${user}/`;
     $("link-undelete-pullpush").href = `https://undelete.pullpush.io/user/${user}`;
@@ -569,6 +646,70 @@ function resetFilters() {
     applyFiltersAndRender();
 }
 
+// In legacy mode, picking a single subreddit joins its stars into a constellation
+const litSubreddit = () => legacy && selectedSubreddits.size === 1 && Object.keys(rawSubreddits).length > 1 ? [...selectedSubreddits][0] : null;
+let lit = { sub: null, at: 0 };
+
+const constellation = {
+    id: "constellation",
+    beforeDatasetsDraw(chart) {
+        const sub = litSubreddit();
+        if (sub !== lit.sub) lit = { sub, at: performance.now() };
+        if (!sub) return;
+
+        const key = `${sub} ${chart.width} ${chart.height}`;
+        if (chart.$joined?.key !== key) {
+            const { x, y } = chart.scales;
+            const points = chart.data.datasets.flatMap(set => set.data).filter(s => s.item.subreddit === sub)
+                .map(s => ({ x: x.getPixelForValue(s.x), y: y.getPixelForValue(s.y), found: LEGACY_VIEWS[legacyView].test(s.item) }));
+            chart.$joined = { key, points, lines: joinStars(points) };
+        }
+        const { ctx } = chart, { lines } = chart.$joined;
+        const progress = calmMotion.matches ? 1 : Math.min(1, (performance.now() - lit.at) / 1200);
+        ctx.save();
+        ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--ink");
+        ctx.globalAlpha = 0.6;
+        ctx.beginPath();
+        lines.slice(0, Math.ceil(lines.length * progress)).forEach(([a, b]) => { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); });
+        ctx.stroke();
+        ctx.restore();
+        if (progress < 1) requestAnimationFrame(() => { if (chart === timelineChart) chart.draw(); });
+    },
+    // Its stars turn white, except the ones already red
+    afterDatasetsDraw(chart) {
+        if (!lit.sub) return;
+        const { ctx } = chart;
+        ctx.save();
+        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--ink");
+        ctx.beginPath();
+        chart.$joined.points.filter(p => !p.found).forEach(p => { ctx.moveTo(p.x + 3, p.y); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); });
+        ctx.fill();
+        ctx.restore();
+    }
+};
+
+// Joins every star to its nearest neighbours with the least line (Prim's algorithm), then drops the long
+// jumps, so stars far apart form separate constellations.
+// shortcut: time grows with the square of the count, so only the first 3,000 stars are joined
+function joinStars(points) {
+    const waiting = points.slice(0, 3000).map(p => ({ p, from: null, distance: Infinity }));
+    const lines = [];
+    let last = waiting.pop()?.p;
+    while (waiting.length) {
+        let nearest = 0;
+        waiting.forEach((w, i) => {
+            const distance = Math.hypot(w.p.x - last.x, w.p.y - last.y);
+            if (distance < w.distance) Object.assign(w, { distance, from: last });
+            if (w.distance < waiting[nearest].distance) nearest = i;
+        });
+        const [next] = waiting.splice(nearest, 1);
+        lines.push([next.from, next.p, next.distance]);
+        last = next.p;
+    }
+    const middle = lines.map(line => line[2]).sort((a, b) => a - b)[lines.length >> 1];
+    return lines.filter(line => line[2] <= Math.max(60, middle * 4)).sort((a, b) => a[0].x - b[0].x);
+}
+
 // Star chart: one star per post or comment, across by date and up by time of day.
 function renderTimeline(animate) {
     const chartLoaded = typeof Chart !== "undefined";
@@ -608,15 +749,23 @@ function renderTimeline(animate) {
         data: {
             datasets: legacy
                 ? [
-                    series("Missing, removed or recovered", all.filter(s => wasTakenDown(s.item)), color("--gone"), 1.6),
-                    series("Everything else", all.filter(s => !wasTakenDown(s.item)), color("--quiet-star"))
+                    series(LEGACY_VIEWS[legacyView].label, all.filter(s => LEGACY_VIEWS[legacyView].test(s.item)), color("--gone"), 1.6),
+                    series("Everything else", all.filter(s => !LEGACY_VIEWS[legacyView].test(s.item)), color("--quiet-star"))
                 ]
                 : [
                     series("Comments", all.filter(s => s.item.type === "comment"), color("--comments")),
                     series("Posts", all.filter(s => s.item.type === "submission"), color("--posts"))
                 ]
         },
+        plugins: [constellation],
         options: {
+            onClick: (_, [hit], chart) => {
+                if (!legacy || !hit) return;
+                const sub = chart.data.datasets[hit.datasetIndex].data[hit.index].item.subreddit;
+                if (sub !== litSubreddit()) return showOnlySubreddit(sub);
+                selectAllSubreddits();
+                applyFiltersAndRender();
+            },
             responsive: true,
             maintainAspectRatio: false,
             // Stars come out from the oldest to the newest
@@ -747,6 +896,7 @@ function renderGoneCount() {
 function applyFiltersAndRender() {
     filterItems();
     renderHistoryList();
+    if (litSubreddit() !== lit.sub) timelineChart?.draw();
 }
 
 function filterItems() {
@@ -774,7 +924,7 @@ function filterItems() {
 
         if (minScore !== null && (item.score || 0) < minScore) return false;
 
-        if (legacy && !wasTakenDown(item)) {
+        if (legacy && !LEGACY_VIEWS[legacyView].test(item)) {
             return false;
         }
 
@@ -862,7 +1012,7 @@ function renderHistoryList(atLeast = 0) {
         const nothingGone = legacy && !$("active-filter-badges").childElementCount;
         $("posts-list-container").innerHTML = `
             <div class="empty">
-                <p>${nothingGone ? "Nothing deleted, removed or recovered so far." : "Nothing matches these filters."}</p>
+                <p>${nothingGone ? LEGACY_VIEWS[legacyView].none : "Nothing matches these filters."}</p>
                 ${nothingGone ? "" : '<button type="button">Clear all filters</button>'}
             </div>
         `;
@@ -1147,12 +1297,20 @@ function renderItem(item) {
 }
 
 function highlightKeyword(text, keyword) {
-    if (!text || !keyword) return escapeHtml(text);
+    const rude = legacy && legacyView !== "gone" && rudePattern;
+    if (!text || (!keyword && !rude)) return escapeHtml(text);
 
     // Split the raw text and escape each piece, so a match can't land inside an entity like &amp;
-    const regex = new RegExp(`(${keyword.replace(/[-\/\\^$*+?.()|[\]{}]/g, "\\$&")})`, "gi");
-    return text.split(regex).map((part, i) => i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)).join("");
+    return text.split("\n").map(line => {
+        const wanted = [keyword && escapeRegex(keyword), !isQuote(line) && rude].filter(Boolean);
+        if (!wanted.length) return escapeHtml(line);
+        return line.split(new RegExp(`(${wanted.join("|")})`, "giu"))
+            .map((part, i) => i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)).join("");
+    }).join("\n");
 }
+
+// Only what the "u" flag allows to be escaped
+const escapeRegex = (text) => text.replace(/[\/\\^$*+?.()|[\]{}]/g, "\\$&");
 
 function triggerDownload(blob, filename) {
     const url = URL.createObjectURL(blob);
