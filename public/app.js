@@ -753,10 +753,27 @@ const constellation = {
         if (!lit.sub) return;
         const { ctx } = chart;
         ctx.save();
-        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--ink");
-        ctx.beginPath();
-        chart.$joined.points.filter(p => !p.found).forEach(p => { ctx.moveTo(p.x + 3, p.y); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); });
-        ctx.fill();
+        const css = getComputedStyle(document.documentElement);
+        const dots = (points, radius) => {
+            ctx.beginPath();
+            points.forEach(p => { ctx.moveTo(p.x + radius, p.y); ctx.arc(p.x, p.y, radius, 0, Math.PI * 2); });
+            ctx.fill();
+        };
+        const searching = investigating && currentKeyword;
+        ctx.fillStyle = css.getPropertyValue("--ink");
+        ctx.globalAlpha = searching ? 0.25 : 1;
+        dots(chart.$joined.points.filter(p => !p.found), 3);
+        ctx.globalAlpha = 1;
+        if (searching) {
+            ctx.fillStyle = ctx.shadowColor = css.getPropertyValue("--searched");
+            ctx.shadowBlur = 14;
+            dots(chart.$joined.points.filter(p => hasKeyword(p.item)), 5.5);
+            ctx.shadowBlur = 0;
+            // A taken down star stays red inside
+            ctx.fillStyle = css.getPropertyValue("--gone");
+            dots(chart.$joined.points.filter(p => p.found && hasKeyword(p.item)), 3);
+            ctx.fillStyle = css.getPropertyValue("--ink");
+        }
         const ringed = chart.$joined.points.find(p => p.item === picked);
         if (!ringed) return ctx.restore();
         ctx.strokeStyle = ctx.fillStyle;
@@ -976,6 +993,22 @@ function renderGoneCount() {
 function applyFiltersAndRender() {
     filterItems();
     renderHistoryList();
+    if (investigating && timelineChart) {
+        timelineChart.draw();
+        showSearchedStar();
+    }
+}
+
+// Scrolls the constellation to the newest star that matches the search, unless one is already in view
+function showSearchedStar() {
+    const timeline = document.querySelector(".timeline");
+    const found = currentKeyword ? (timelineChart.$joined?.points ?? []).filter(p => hasKeyword(p.item)) : [];
+    const inView = (p) => p.x > timeline.scrollLeft && p.x < timeline.scrollLeft + timeline.clientWidth;
+    if (found.length && !found.some(inView)) timeline.scrollLeft = Math.max(...found.map(p => p.x)) - timeline.clientWidth / 2;
+}
+
+function hasKeyword(item) {
+    return !currentKeyword || [item.title, item.selftext, item.body].some(text => text?.toLowerCase().includes(currentKeyword));
 }
 
 function filterItems() {
@@ -984,15 +1017,7 @@ function filterItems() {
         if (currentType === "submissions" && item.type !== "submission") return false;
         if (currentType === "comments" && item.type !== "comment") return false;
 
-        if (currentKeyword) {
-            if (item.type === "submission") {
-                const titleMatch = item.title && item.title.toLowerCase().includes(currentKeyword);
-                const textMatch = item.selftext && item.selftext.toLowerCase().includes(currentKeyword);
-                if (!titleMatch && !textMatch) return false;
-            } else if (!item.body || !item.body.toLowerCase().includes(currentKeyword)) {
-                return false;
-            }
-        }
+        if (!hasKeyword(item)) return false;
 
         if (investigating ? item.subreddit !== investigating : !selectedSubreddits.has(item.subreddit)) return false;
 

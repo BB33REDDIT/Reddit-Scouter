@@ -19,6 +19,7 @@
     --comments: #5b8cf0;
     --gone: #ff5b36;
     --quiet-star: #5d616b;
+    --searched: #ffd84d;
     --settle: cubic-bezier(.2, .8, .2, 1);
     color-scheme: dark;
 }
