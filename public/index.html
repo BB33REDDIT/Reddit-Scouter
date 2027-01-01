@@ -31,6 +31,10 @@
                     <label><input type="radio" name="limit" value="500"><canvas data-phase="0.36" width="48" height="48" aria-hidden="true"></canvas>500</label>
                     <label><input type="radio" name="limit" value="1000"><canvas data-phase="0.5" width="48" height="48" aria-hidden="true"></canvas>1,000</label>
                 </fieldset>
+                <label class="check archive-toggle">
+                    <input type="checkbox" id="include-archives" checked>
+                    <span>Also check archives for deleted/removed items</span>
+                </label>
                 <button type="submit" id="btn-search-submit" class="btn-primary">Look up</button>
             </form>
 
@@ -57,9 +61,16 @@
                     <h2 id="profile-username"></h2>
                     <p id="profile-since"></p>
                     <p id="profile-source"></p>
-                    <p class="profile-links">
-                        <a id="link-reddit" target="_blank" rel="noopener noreferrer">Reddit profile</a>
-                        <a id="link-reveddit" class="legacy-only" target="_blank" rel="noopener noreferrer">Reveddit (needs its extension)</a>
+                    <p id="profile-archive-status" class="archive-warning" role="status" hidden></p>
+                    <p class="profile-links" aria-label="Profile and archive links">
+                        <a id="link-reddit" target="_blank" rel="noopener noreferrer">Reddit</a>
+                        <a id="link-undelete-pullpush" target="_blank" rel="noopener noreferrer">Undelete PullPush</a>
+                        <a id="link-search-pullpush" target="_blank" rel="noopener noreferrer">PullPush Search</a>
+                        <a id="link-ihsoyct-pullpush" target="_blank" rel="noopener noreferrer">ihsoyct (PullPush)</a>
+                        <a id="link-ihsoyct-arctic" target="_blank" rel="noopener noreferrer">ihsoyct (Arctic Shift)</a>
+                        <a id="link-arctic-shift" target="_blank" rel="noopener noreferrer">Arctic Shift</a>
+                        <a id="link-reveddit" target="_blank" rel="noopener noreferrer">Reveddit (extension)</a>
+                        <a id="link-wayback" target="_blank" rel="noopener noreferrer">Wayback Machine</a>
                     </p>
                 </div>
             </div>
@@ -102,11 +113,11 @@
                     <label>Minimum score
                         <input type="number" id="filter-score" placeholder="Any" step="1">
                     </label>
-                    <fieldset class="legacy-only">
-                        <legend>Legacy features</legend>
+                    <fieldset>
+                        <legend>Deletion &amp; archives</legend>
                         <label class="check">
                             <input type="checkbox" id="filter-deleted-only">
-                            Deleted or removed only
+                            Deleted, removed, or recovered only
                         </label>
                     </fieldset>
                     <fieldset>

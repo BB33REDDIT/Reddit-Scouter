@@ -255,7 +255,9 @@ async function handleSearchSubmit(e) {
     const gameTimer = setTimeout(openGame, 1500); // quick lookups skip the game
 
     try {
-        const data = await lookUp(username, document.querySelector('input[name="limit"]:checked').value).finally(() => {
+        const limit = document.querySelector('input[name="limit"]:checked').value;
+        const includeArchives = $("include-archives").checked;
+        const data = await lookUp(username, limit, includeArchives).finally(() => {
             clearInterval(timer);
             clearTimeout(gameTimer);
             stopMoon();
@@ -275,16 +277,20 @@ async function handleSearchSubmit(e) {
     }
 }
 
-async function lookUp(username, limit) {
+async function lookUp(username, limit, includeArchives = true) {
     let response;
     try {
-        response = await fetch(`/api/analyze?username=${encodeURIComponent(username)}&limit=${encodeURIComponent(limit)}`);
+        response = await fetch(`/api/analyze?username=${encodeURIComponent(username)}&limit=${encodeURIComponent(limit)}&include_archives=${includeArchives ? 1 : 0}`);
     } catch {
         throw new Error("can't reach the local server. Check that server.py is still running.");
     }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `server returned ${response.status}`);
     if (data.metadata.items_analyzed === 0) {
+        const archErrs = Object.values(data.metadata.archive_errors || {});
+        if (archErrs.length) {
+            throw new Error(`archives didn't answer (${archErrs.join("; ")}). Try again in a moment.${keysNote(data.metadata)}`);
+        }
         throw new Error(`no posts or comments found. Check the spelling. The source may also be refusing requests right now.${keysNote(data.metadata)}`);
     }
     return data;
@@ -346,8 +352,14 @@ function renderDashboard(data) {
         ...rawComments.map(c => cleanItem(c, "comment"))
     ];
     rawSubreddits = tallySubreddits();
-    const source = profileData.synthesized ? "archive" : "reddit";
-    older = { submission: { source, done: false }, comment: { source, done: false }, busy: false, failed: false };
+    // onReddit: everything Reddit has is loaded, so whatever else an archive holds is missing there
+    const paging = (onReddit, done) => ({ source: profileData.synthesized || onReddit ? "archive" : "reddit", onReddit, done });
+    older = {
+        submission: paging(Boolean(metadata.submissions_on_reddit), Boolean(metadata.submissions_complete)),
+        comment: paging(Boolean(metadata.comments_on_reddit), Boolean(metadata.comments_complete)),
+        busy: false,
+        failed: false
+    };
 
     document.body.classList.add("loaded");
     $("profile").hidden = false;
@@ -400,12 +412,31 @@ function renderAvatar() {
     }
 }
 
+function renderArchiveStatus() {
+    const status = $("profile-archive-status");
+    const errs = Object.values(metadata?.archive_errors || {});
+    if (errs.length) {
+        status.textContent = `Archive notice: ${errs.join(" · ")}`;
+        status.hidden = false;
+    } else {
+        status.textContent = "";
+        status.hidden = true;
+    }
+}
+
 function renderProfile() {
     $("profile-username").textContent = `u/${profileData.name}`;
-    $("profile-source").textContent = (legacy ? `Data from ${metadata.source}.` : "") + keysNote(metadata);
+    $("profile-source").textContent = (metadata?.source ? `Source: ${metadata.source}.` : "") + keysNote(metadata);
+    renderArchiveStatus();
     const user = encodeURIComponent(profileData.name);
     $("link-reddit").href = `https://www.reddit.com/user/${user}/`;
+    $("link-undelete-pullpush").href = `https://undelete.pullpush.io/user/${user}`;
+    $("link-search-pullpush").href = `https://search.pullpush.io/?author=${user}`;
+    $("link-ihsoyct-pullpush").href = `https://ihsoyct.github.io/?backend=pullpush&mode=comments&author=${user}&limit=100&sort=desc`;
+    $("link-ihsoyct-arctic").href = `https://ihsoyct.github.io/?backend=artic_shift&mode=comments&author=${user}&limit=100&sort=desc`;
+    $("link-arctic-shift").href = `https://arctic-shift.photon-reddit.com/search?fun=comments_search&author=${user}`;
     $("link-reveddit").href = `https://www.reveddit.com/y/${user}/`;
+    $("link-wayback").href = `https://web.archive.org/web/*/https://www.reddit.com/user/${user}/*`;
 
     // Without a Reddit profile the server fills these in from the oldest archived item and summed scores.
     const fromArchive = profileData.synthesized;
@@ -655,6 +686,12 @@ function isDeletedOrRemoved(text) {
     return lower.includes("[deleted]") || lower.includes("[removed]");
 }
 
+function isItemDeletedOrRemoved(item) {
+    if (item.archived_status === "recovered" || item.archived_status === "deleted_or_removed" || item.removed_by_category) return true;
+    if (item.type === "submission") return isDeletedOrRemoved(item.title) || isDeletedOrRemoved(item.selftext);
+    return isDeletedOrRemoved(item.body);
+}
+
 function applyFiltersAndRender() {
     filterItems();
     currentPage = 1;
@@ -688,12 +725,8 @@ function filterItems() {
 
         if (minScore !== null && (item.score || 0) < minScore) return false;
 
-        if (showDeletedOnly) {
-            if (item.type === "submission") {
-                if (!isDeletedOrRemoved(item.title) && !isDeletedOrRemoved(item.selftext)) return false;
-            } else if (!isDeletedOrRemoved(item.body)) {
-                return false;
-            }
+        if (showDeletedOnly && !isItemDeletedOrRemoved(item)) {
+            return false;
         }
 
         return true;
@@ -876,19 +909,37 @@ async function loadOlder() {
     const page = state[type], oldest = oldestItem(type);
     const params = new URLSearchParams({ username: profileData.name, kind: type, source: page.source });
     // One second of overlap, so items posted in the same second aren't skipped
-    if (oldest && page.source === "archive") params.set("before", Math.floor(itemTime(oldest)) + 1);
-    if (oldest && page.source === "reddit") params.set("after", `${type === "submission" ? "t3" : "t1"}_${oldest.id}`);
+    if (oldest) params.set("before", Math.floor(itemTime(oldest)) + 1);
+    if (page.source === "archive" && page.onReddit) params.set("reddit_complete", 1);
+    if (page.source === "reddit") {
+        // Reddit can only continue from an item it still lists itself, not from one an archive added
+        const listed = combinedItems.filter(item => item.type === type && item.sources?.includes("Reddit"));
+        const last = listed.reduce((a, b) => !a || itemTime(b) < itemTime(a) ? b : a, null);
+        if (last) params.set("after", `${type === "submission" ? "t3" : "t1"}_${last.id}`);
+        params.set("listed", listed.length);
+        params.set("include_archives", metadata.include_archives === false ? 0 : 1);
+    }
 
     try {
         const response = await fetch(`/api/older?${params}`);
         if (!response.ok) throw new Error(`Server returned ${response.status}`);
-        const { items } = await response.json();
+        const { items, warnings, reddit_done, reddit_complete } = await response.json();
         if (state !== older) return; // another profile was opened meanwhile
+        if (warnings && Object.keys(warnings).length) {
+            metadata.archive_errors = { ...(metadata.archive_errors || {}), ...warnings };
+            renderArchiveStatus();
+        }
         const known = new Set(combinedItems.filter(item => item.type === type).map(item => item.id));
         const fresh = items.filter(item => !known.has(item.id));
-        if (fresh.length) addItems(type, fresh);
-        // Reddit only lists the newest 1,000 or so of each; the archive goes further back
-        else if (page.source === "reddit" && known.size >= 900) page.source = "archive";
+        if (fresh.length) {
+            addItems(type, fresh);
+            if (reddit_done) {
+                page.source = "archive";
+                page.onReddit = Boolean(reddit_complete);
+            }
+        }
+        // If Reddit reached its ceiling or returned nothing new, continue from the archives.
+        else if (page.source === "reddit") page.source = "archive";
         else {
             page.done = true;
             filterItems();
@@ -897,7 +948,11 @@ async function loadOlder() {
         await new Promise(resolve => setTimeout(resolve, 1000)); // be gentle with the source
     } catch (error) {
         console.error("Loading older items failed:", error);
-        state.failed = true;
+        if (page.source === "reddit") {
+            page.source = "archive";
+        } else {
+            state.failed = true;
+        }
     } finally {
         stopMoon();
         state.busy = false;
@@ -952,7 +1007,7 @@ function toggleAutoLoad() {
 function renderLoadStatus() {
     const types = openTypes();
     const fromArchive = [older.submission, older.comment].some(page => page.source === "archive");
-    const place = !legacy ? "The source" : fromArchive ? "The archive" : "Reddit";
+    const place = fromArchive ? "The archives" : "Reddit";
     const ended = types.length === 0;
     const waiting = autoLoad && !ended && sortBy !== "date-newest";
     $("load-more").classList.toggle("idle", !autoLoad);
@@ -961,11 +1016,27 @@ function renderLoadStatus() {
     const text = !autoLoad ? ""
         : older.failed ? `${place} didn't answer.`
         : selectedSubreddits.size === 0 ? "Select a subreddit to keep loading."
-        : ended ? `${place} has nothing older.`
+        : ended ? `${place} have nothing older.`
         : waiting ? "Sort by newest first to keep loading older ones."
         : older.busy ? "Loading older posts and comments."
         : "";
     if ($("older-text").textContent !== text) $("older-text").textContent = text;
+}
+
+function itemArchiveLinks(permalink) {
+    if (!permalink) return "";
+    const norm = permalink.startsWith("/") ? permalink : `/${permalink}`;
+    const safeNorm = escapeHtml(norm);
+    const encodedReddit = escapeHtml(`https://www.reddit.com${norm}`);
+    return `
+        <div class="item-archives">
+            <span>Archives:</span>
+            <a href="https://undelete.pullpush.io${safeNorm}" target="_blank" rel="noopener noreferrer">Undelete PullPush</a>
+            <a href="https://ihsoyct.github.io${safeNorm}" target="_blank" rel="noopener noreferrer">ihsoyct</a>
+            <a href="https://www.reveddit.com${safeNorm}" target="_blank" rel="noopener noreferrer">Reveddit</a>
+            <a href="https://web.archive.org/web/*/${encodedReddit}" target="_blank" rel="noopener noreferrer">Wayback</a>
+        </div>
+    `;
 }
 
 function renderItem(item) {
@@ -979,6 +1050,16 @@ function renderItem(item) {
     const text = isPost ? item.selftext : item.body;
     const link = (label, className) => `<a class="${className}" href="https://www.reddit.com${escapeHtml(item.permalink || "")}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     const sub = `<button type="button" class="link">r/${escapeHtml(item.subreddit)}</button>`;
+    const statusBadge = item.archived_status === "recovered"
+        ? '<span class="item-badge">Recovered from archive</span>'
+        : item.archived_status === "deleted_or_removed"
+        ? '<span class="item-badge">Not found on Reddit</span>'
+        : item.removed_by_category
+        ? `<span class="item-badge">Removed (${escapeHtml(item.removed_by_category)})</span>`
+        : isGone(item)
+        ? '<span class="item-badge">Deleted/removed</span>'
+        : "";
+    const sourceText = Array.isArray(item.sources) && item.sources.length ? ` · via ${escapeHtml(item.sources.join(" + "))}` : "";
 
     const row = document.createElement("article");
     row.className = `item ${isPost ? "post" : "comment"}`;
@@ -986,11 +1067,12 @@ function renderItem(item) {
         <div class="score ${scoreClass}" title="Score">${score.toLocaleString()}</div>
         <div>
             ${isPost ? link(highlightKeyword(item.title, currentKeyword), "item-title") : ""}
-            <p class="item-meta">${isPost
+            <p class="item-meta">${statusBadge}${isPost
                 ? `Posted in ${sub}, ${escapeHtml(date)}`
-                : `Commented in ${sub}, ${escapeHtml(date)}, ${item.link_title ? `on ${link(escapeHtml(item.link_title), "")}` : link("view on Reddit", "")}`}</p>
+                : `Commented in ${sub}, ${escapeHtml(date)}, ${item.link_title ? `on ${link(escapeHtml(item.link_title), "")}` : link("view on Reddit", "")}`}${sourceText}</p>
             ${isPost && item.url && !item.is_self ? `<a class="item-out" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.url)}</a>` : ""}
             ${text ? `<div class="item-body">${highlightKeyword(text, currentKeyword)}</div>` : ""}
+            ${itemArchiveLinks(item.permalink)}
         </div>
     `;
     row.querySelector(".item-meta button").addEventListener("click", () => showOnlySubreddit(item.subreddit));

@@ -107,8 +107,10 @@ body:is(.loaded, .waiting) #moon {
 }
 .brand { grid-area: brand; font-weight: 800; font-size: 1.125rem; line-height: 1.95rem; transition: padding-left 1.1s var(--settle); }
 .masthead h1 { grid-area: title; align-self: end; max-width: 8em; font-size: clamp(2.75rem, 8cqw, 5.5rem); letter-spacing: -.03em; line-height: 1; }
-.search-form { grid-area: form; display: grid; grid-template: "user go" auto "limit limit" auto / minmax(0, 1fr) auto; gap: 1.5rem 1.25rem; align-items: end; max-width: 34rem; }
+.search-form { grid-area: form; display: grid; grid-template: "user go" auto "limit limit" auto "arch arch" auto / minmax(0, 1fr) auto; gap: 1.25rem 1.25rem; align-items: end; max-width: 34rem; }
 .search-form .btn-primary { grid-area: go; padding-inline: 1.25rem; border-radius: 2rem; }
+.archive-toggle { grid-area: arch; color: var(--dim); font-size: .875rem; cursor: pointer; }
+body:is(.loaded, .waiting) .archive-toggle { display: none; }
 .keys { grid-area: keys; align-self: center; }
 .loading, .masthead .error { grid-area: state; max-width: 44rem; }
 .hint { grid-area: hint; max-width: 46ch; color: var(--dim); }
@@ -165,7 +167,10 @@ body:not(.legacy) .legacy-only { display: none; }
 #legacy-note { grid-area: hint; align-self: end; color: var(--link); }
 body:is(.loaded, .waiting) #legacy-note { display: none; }
 .brand { user-select: none; }
-.profile-links { display: flex; gap: 1rem; margin-top: .25rem; }
+.profile-links { display: flex; flex-wrap: wrap; gap: .375rem .875rem; margin-top: .375rem; font-size: .875rem; }
+.archive-warning { color: var(--error); font-size: .875rem; margin-top: .25rem; }
+.item-archives { display: flex; flex-wrap: wrap; gap: .25rem .75rem; margin-top: .375rem; font-size: .8125rem; color: var(--dim); }
+.item-badge { display: inline-block; padding: .0625rem .4375rem; margin-right: .375rem; border-radius: 3px; font-size: .75rem; font-weight: 600; background: var(--tint); border: 1px solid var(--field-edge); color: var(--link); vertical-align: baseline; }
 
 /* Waiting screen: the game gets everything below the bar */
 .waiting { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }

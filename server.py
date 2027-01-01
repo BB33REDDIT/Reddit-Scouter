@@ -16,6 +16,10 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PUBLIC_DIR = os.path.join(BASE_DIR, "public")
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
 DEFAULT_USER_AGENT = "python:reddit_user_analyzer:v1.0.0 (by /u/reddit_analyzer_app)"
+RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
+# Reddit stops listing at about 1,000 items per type, so a listing this long may not be the whole history
+REDDIT_LISTING_CAP = 900
+GONE_TEXT_RE = re.compile(r"^\[\s*(deleted|removed)\b[^\]]*\]$", re.IGNORECASE)
 
 
 def load_config():
@@ -39,10 +43,18 @@ def save_config(config):
 
 
 class RedditScraper:
+    ARCHIVE_BACKENDS = ("arctic_shift", "pullpush")
+    ARCHIVE_LABELS = {
+        "arctic_shift": "Arctic Shift",
+        "pullpush": "PullPush",
+    }
+
     def __init__(self, config=None):
         self.config = config or {}
         self.ssl_context = ssl.create_default_context()
         self.keys_failed = False
+        self.last_older_errors = {}
+        self.older_reddit = None
 
     def get_headers(self, token=None):
         user_agent = self.config.get("user_agent") or DEFAULT_USER_AGENT
@@ -77,16 +89,19 @@ class RedditScraper:
             print(f"OAuth token generation failed: {e}")
             return None
 
-    def fetch_url(self, url, headers, max_retries=3):
+    def fetch_url(self, url, headers, max_retries=3, timeout=30):
+        last_code = 500
         for attempt in range(max_retries):
             req = urllib.request.Request(url, headers=headers)
             try:
-                with urllib.request.urlopen(req, context=self.ssl_context, timeout=30) as response:
+                with urllib.request.urlopen(req, context=self.ssl_context, timeout=timeout) as response:
                     return json.loads(response.read().decode("utf-8")), response.getcode()
             except urllib.error.HTTPError as e:
+                last_code = e.code
                 print(f"HTTP Error for {url} (attempt {attempt + 1}/{max_retries}): {e.code} - {e.reason}")
-                if e.code in (429, 500, 502, 503, 504):
-                    time.sleep(1.5 * (attempt + 1))
+                if e.code in RETRYABLE_STATUS_CODES:
+                    if attempt + 1 < max_retries:
+                        time.sleep(1.5 * (attempt + 1))
                     continue
                 try:
                     body = e.read().decode("utf-8", errors="replace")
@@ -95,13 +110,54 @@ class RedditScraper:
                     pass
                 return None, e.code
             except Exception as e:
+                last_code = 504 if "timed out" in str(e).lower() else 502
                 print(f"Connection error for {url} (attempt {attempt + 1}/{max_retries}): {e}")
-                time.sleep(1.5 * (attempt + 1))
-        return None, 500
+                if attempt + 1 < max_retries:
+                    time.sleep(1.5 * (attempt + 1))
+        return None, last_code
 
     @staticmethod
-    def _parse_submission(d):
-        return {
+    def _is_gone_text(text):
+        return bool(GONE_TEXT_RE.match((text or "").strip()))
+
+    @classmethod
+    def _says_gone(cls, item):
+        return any(cls._is_gone_text(item.get(field)) for field in ("title", "selftext", "body"))
+
+    @staticmethod
+    def _oldest_time(items):
+        return min((it["created_utc"] for it in items if it.get("created_utc")), default=None)
+
+    @staticmethod
+    def _not_below(floor, items):
+        return [it for it in items if floor is None or not it.get("created_utc") or it["created_utc"] >= floor]
+
+    @classmethod
+    def _has_usable_body(cls, item, kind):
+        if kind == "submission":
+            title_ok = bool(item.get("title")) and not cls._is_gone_text(item.get("title"))
+            text = item.get("selftext")
+            return title_ok and (not item.get("is_self") or (bool(text) and not cls._is_gone_text(text)))
+        body = item.get("body")
+        return bool(body) and not cls._is_gone_text(body)
+
+    @staticmethod
+    def _build_archive_url(backend, username, kind, before=None, size=100):
+        user = urllib.parse.quote(username)
+        if backend == "arctic_shift":
+            endpoint = "posts" if kind == "submission" else "comments"
+            url = f"https://arctic-shift.photon-reddit.com/api/{endpoint}/search?author={user}&limit={size}"
+            if before is not None and before != "":
+                url += f"&before={before}"
+            return url + "&sort=desc"
+        url = f"https://api.pullpush.io/reddit/search/{kind}/?author={user}&size={size}"
+        if before is not None and before != "":
+            url += f"&before={before}"
+        return url + "&sort=desc&sort_type=created_utc"
+
+    @staticmethod
+    def _parse_submission(d, source_label=None):
+        item = {
             "id": d.get("id"),
             "title": d.get("title", ""),
             "url": d.get("url", ""),
@@ -114,11 +170,21 @@ class RedditScraper:
             "is_self": d.get("is_self", False),
             "thumbnail": d.get("thumbnail"),
             "over_18": d.get("over_18", False),
+            "removed_by_category": d.get("removed_by_category"),
         }
+        if source_label:
+            item["sources"] = [source_label]
+        return item
 
     @staticmethod
-    def _parse_comment(d):
-        return {
+    def _parse_comment(d, source_label=None):
+        permalink = d.get("permalink", "")
+        if not permalink and d.get("id") and d.get("subreddit"):
+            link_id = d.get("link_id") or ""
+            post_id = link_id[3:] if link_id.startswith("t3_") else link_id
+            if post_id:
+                permalink = f"/r/{d.get('subreddit')}/comments/{post_id}/_/{d.get('id')}/"
+        item = {
             "id": d.get("id"),
             "link_title": d.get("link_title", d.get("title", "")),
             "link_url": d.get("link_url", ""),
@@ -126,9 +192,12 @@ class RedditScraper:
             "score": d.get("score", 0),
             "created_utc": d.get("created_utc"),
             "subreddit": d.get("subreddit") or "unknown",
-            "permalink": d.get("permalink", ""),
+            "permalink": permalink,
             "parent_id": d.get("parent_id"),
         }
+        if source_label:
+            item["sources"] = [source_label]
+        return item
 
     def scrape_profile_direct(self, username, token=None):
         headers = self.get_headers(token)
@@ -161,6 +230,7 @@ class RedditScraper:
         items = []
         after = ""
         page = 0
+        reached_end = False
 
         while len(items) < max_items:
             page += 1
@@ -172,88 +242,310 @@ class RedditScraper:
 
             children = res["data"]["children"]
             if not children:
+                reached_end = True
                 break
 
-            items.extend(parser(child["data"]) for child in children if "data" in child)
+            items.extend(parser(child["data"], "Reddit") for child in children if "data" in child)
 
             after = res["data"].get("after")
             if not after:
+                reached_end = True
                 break
             time.sleep(0.5)
 
-        return items[:max_items]
+        return items[:max_items], reached_end and len(items) < REDDIT_LISTING_CAP
 
-    def _scrape_listing_pullpush(self, username, endpoint, parser, max_items=1000):
+    def _scrape_listing_archive(self, backend, username, kind, parser, max_items=1000):
+        """Fetch up to max_items from one archive backend. Returns (items, reached_end, error)."""
+        label = self.ARCHIVE_LABELS.get(backend, backend)
         items = []
+        seen_ids = set()
         before = None
         page = 0
-        headers = {"User-Agent": "python:reddit_user_analyzer:v1.0.0 (fallback)"}
+        reached_end = False
+        error = None
+        headers = self.get_headers()
 
         while len(items) < max_items:
             page += 1
-            url = f"https://api.pullpush.io/reddit/search/{endpoint}/?author={urllib.parse.quote(username)}&size=100"
-            if before is not None:
-                url += f"&before={before}"
-
-            print(f"Fetching Pullpush {endpoint} page {page}: {url}")
-            res, _ = self.fetch_url(url, headers)
-            if not res or not res.get("data"):
+            size = 100  # always a full page: a shorter one can hold nothing but the one-second overlap
+            url = self._build_archive_url(backend, username, kind, before=before, size=size)
+            print(f"Fetching {label} {kind} page {page}: {url}")
+            res, code = self.fetch_url(url, headers, max_retries=2, timeout=25)
+            if res is None or not isinstance(res.get("data"), list):
+                detail = res.get("error") if isinstance(res, dict) and res.get("error") else f"HTTP {code}"
+                error = f"{label}: {detail}"
                 break
 
             data = res["data"]
-            items.extend(parser(d) for d in data)
-
-            oldest_created = data[-1].get("created_utc")
-            if not oldest_created or int(oldest_created) == before:
+            if not data:
+                reached_end = True
                 break
-            before = int(oldest_created)
 
-            if len(data) < 100:
+            new_count = 0
+            oldest_created = None
+            for d in data:
+                parsed = parser(d, label)
+                item_id = parsed.get("id")
+                ts = parsed.get("created_utc")
+                if ts is not None:
+                    oldest_created = ts if oldest_created is None else min(oldest_created, ts)
+                if item_id and item_id in seen_ids:
+                    continue
+                if item_id:
+                    seen_ids.add(item_id)
+                items.append(parsed)
+                new_count += 1
+
+            if new_count == 0 or oldest_created is None:
+                reached_end = True
                 break
-            time.sleep(1.0)
 
-        return items[:max_items]
+            # Add +1s overlap so items sharing the same second aren't skipped; seen_ids deduplicates.
+            next_before = int(oldest_created) + 1
+            if next_before == before and new_count < size:
+                reached_end = True
+                break
+            before = next_before
 
-    def fetch_older(self, username, kind, source, before=None, after=None):
-        """One page of items older than those already loaded, or None if the source didn't answer."""
-        user = urllib.parse.quote(username)
+            if len(data) < size:
+                reached_end = True
+                break
+            time.sleep(0.8)
+
+        return items[:max_items], reached_end, error
+
+    @classmethod
+    def _merge_item(cls, existing, incoming, kind):
+        """Merge two copies of the same item, preferring non-deleted/removed content."""
+        merged = dict(existing)
+        merged_sources = list(dict.fromkeys([*(existing.get("sources") or []), *(incoming.get("sources") or [])]))
+        merged["sources"] = merged_sources
+
+        existing_ok = cls._has_usable_body(existing, kind)
+        incoming_ok = cls._has_usable_body(incoming, kind)
+
+        if not existing_ok and incoming_ok:
+            for field in ("title", "selftext", "body", "link_title", "url", "permalink"):
+                if incoming.get(field):
+                    merged[field] = incoming[field]
+            if "Reddit" in merged_sources or cls._says_gone(existing):
+                merged["archived_status"] = "recovered"
+        elif existing_ok and cls._says_gone(incoming) and "Reddit" not in merged_sources:
+            # Another archive saw it removed. (A live Reddit copy would prove that it wasn't.)
+            merged["archived_status"] = "recovered"
+
+        if not merged.get("permalink") and incoming.get("permalink"):
+            merged["permalink"] = incoming["permalink"]
+        if (merged.get("score") or 0) == 0 and (incoming.get("score") or 0) != 0:
+            merged["score"] = incoming["score"]
+        return merged
+
+    def _scrape_all_archives(self, username, kind, parser, max_items=1000):
+        """Query all configured archives, merging items and reporting per-backend status."""
+        by_id = {}
+        fallback_items = []
+        any_success = False
+        all_answering_reached_end = True
+        errors = {}
+        active_sources = []
+
+        for backend in self.ARCHIVE_BACKENDS:
+            label = self.ARCHIVE_LABELS[backend]
+            items, reached_end, err = self._scrape_listing_archive(backend, username, kind, parser, max_items)
+            if err:
+                errors[label] = err
+                if items:
+                    # Failed partway after returning some items => incomplete.
+                    all_answering_reached_end = False
+            else:
+                any_success = True
+                if not reached_end:
+                    all_answering_reached_end = False
+            if items:
+                active_sources.append(label)
+
+            for item in items:
+                item_id = item.get("id")
+                if not item_id:
+                    fallback_items.append(item)
+                elif item_id in by_id:
+                    by_id[item_id] = self._merge_item(by_id[item_id], item, kind)
+                else:
+                    by_id[item_id] = item
+
+        merged = list(by_id.values()) + fallback_items
+        merged.sort(key=lambda it: it.get("created_utc") or 0, reverse=True)
+        complete = any_success and all_answering_reached_end and len(merged) <= max_items
+        return merged[:max_items], complete, errors, active_sources
+
+    @classmethod
+    def _merge_reddit_and_archives(cls, reddit_items, archive_items, kind, reddit_complete):
+        """Combine live Reddit items with archived items to surface deleted/removed content."""
+        reddit_oldest = cls._oldest_time(reddit_items)
+        by_id = {}
+        fallback_items = []
+
+        for item in reddit_items:
+            item_id = item.get("id")
+            if item_id:
+                by_id[item_id] = dict(item)
+            else:
+                fallback_items.append(item)
+
+        for arch in archive_items:
+            item_id = arch.get("id")
+            if not item_id:
+                fallback_items.append(arch)
+                continue
+            if item_id in by_id:
+                by_id[item_id] = cls._merge_item(by_id[item_id], arch, kind)
+                continue
+
+            tagged = dict(arch)
+            ts = tagged.get("created_utc")
+            # Missing from Reddit within Reddit's window => deleted by user or removed from listing.
+            # The oldest second itself doesn't count: its other items may be on Reddit's next page.
+            if reddit_complete or (reddit_oldest is not None and ts is not None and ts > reddit_oldest):
+                tagged.setdefault("archived_status", "deleted_or_removed")
+            else:
+                tagged.setdefault("archived_status", "archived_older")
+            by_id[item_id] = tagged
+
+        combined = list(by_id.values()) + fallback_items
+        combined.sort(key=lambda it: it.get("created_utc") or 0, reverse=True)
+        return combined
+
+    @classmethod
+    def _combine(cls, reddit_items, reddit_complete, archive_items, archive_floor, kind):
+        """Merge Reddit with the archives over the stretch of time both cover. Returns (items, trimmed).
+
+        Older items are left for the next page, where both sides can be compared again. trimmed says
+        whether any of those came from Reddit.
+        """
+        merged = cls._merge_reddit_and_archives(reddit_items, archive_items, kind, reddit_complete)
+        reddit_floor = None if reddit_complete else cls._oldest_time(reddit_items)
+        floor = max((f for f in (archive_floor, reddit_floor) if f is not None), default=None)
+        kept = [
+            it for it in cls._not_below(floor, merged)
+            if "Reddit" in (it.get("sources") or []) or reddit_floor is None
+            or not it.get("created_utc") or it["created_utc"] > reddit_floor
+        ]
+        kept_ids = {it.get("id") for it in kept}
+        return kept, any(it.get("id") not in kept_ids for it in reddit_items)
+
+    def _archive_page(self, username, kind, parser, before):
+        """One page from every archive, merged. Returns (items, floor, answered).
+
+        Archives reach back different distances in one page. Below the floor only some of them have been
+        heard from, so those items are left for the next page; otherwise the rest would be skipped.
+        """
+        by_id = {}
+        fallback_items = []
+        answered = False
+        floor = None
+
+        for backend in self.ARCHIVE_BACKENDS:
+            label = self.ARCHIVE_LABELS[backend]
+            url = self._build_archive_url(backend, username, kind, before=before, size=100)
+            res, code = self.fetch_url(url, self.get_headers(), max_retries=2, timeout=25)
+            if res is None or not isinstance(res.get("data"), list):
+                detail = res.get("error") if isinstance(res, dict) and res.get("error") else f"HTTP {code}"
+                self.last_older_errors[label] = detail
+                continue
+            answered = True
+            page = [parser(d, label) for d in res["data"]]
+            oldest = self._oldest_time(page)
+            if len(page) >= 100 and oldest is not None:
+                floor = oldest if floor is None else max(floor, oldest)
+            for parsed in page:
+                item_id = parsed.get("id")
+                if not item_id:
+                    fallback_items.append(parsed)
+                elif item_id in by_id:
+                    by_id[item_id] = self._merge_item(by_id[item_id], parsed, kind)
+                else:
+                    by_id[item_id] = parsed
+
+        merged = self._not_below(floor, list(by_id.values()) + fallback_items)
+        merged.sort(key=lambda it: it.get("created_utc") or 0, reverse=True)
+        return merged, floor, answered
+
+    def fetch_older(self, username, kind, source, before=None, after=None,
+                    listed=0, include_archives=True, reddit_complete=False):
+        """One page of items older than those already loaded, or None if the source didn't answer.
+
+        listed: how many items Reddit itself has given so far, to recognise its listing limit.
+        reddit_complete: everything on Reddit is loaded, so anything else an archive has is missing there.
+        """
         parser = self._parse_submission if kind == "submission" else self._parse_comment
+        self.last_older_errors = {}
+        self.older_reddit = None
 
         if source == "archive":
-            url = f"https://api.pullpush.io/reddit/search/{kind}/?author={user}&size=100"
-            if before:
-                url += f"&before={before}"
-            res, _ = self.fetch_url(url, {"User-Agent": DEFAULT_USER_AGENT}, max_retries=2)
-            items = res.get("data") if res else None
-        else:
-            token = self.get_oauth_token()
-            host = "oauth.reddit.com" if token else "www.reddit.com"
-            endpoint = "submitted" if kind == "submission" else "comments"
-            url = f"https://{host}/user/{user}/{endpoint}.json?limit=100&after={after or ''}"
-            res, _ = self.fetch_url(url, self.get_headers(token), max_retries=2)
-            children = res.get("data", {}).get("children") if res else None
-            items = None if children is None else [child["data"] for child in children if "data" in child]
+            items, _, answered = self._archive_page(username, kind, parser, before)
+            if not answered:
+                return None
+            return self._merge_reddit_and_archives([], items, kind, True) if reddit_complete else items
 
-        return None if items is None else [parser(d) for d in items]
+        user = urllib.parse.quote(username)
+        token = self.get_oauth_token()
+        host = "oauth.reddit.com" if token else "www.reddit.com"
+        endpoint = "submitted" if kind == "submission" else "comments"
+        url = f"https://{host}/user/{user}/{endpoint}.json?limit=100&after={after or ''}"
+        res, _ = self.fetch_url(url, self.get_headers(token), max_retries=2)
+        children = res.get("data", {}).get("children") if res else None
+        if children is None:
+            return None
+        items = [parser(child["data"], "Reddit") for child in children if "data" in child]
+        last_page = not items or not res["data"].get("after")
+        # An empty page proves nothing (the item we continued from may be gone), so it never counts as complete.
+        complete = bool(items) and last_page and listed + len(items) < REDDIT_LISTING_CAP
 
-    def analyze_user(self, username, limit=1000):
+        trimmed = False
+        if include_archives:
+            archived, floor, answered = self._archive_page(username, kind, parser, before)
+            if answered:
+                items, trimmed = self._combine(items, complete, archived, floor, kind)
+        self.older_reddit = {"reddit_done": last_page and not trimmed, "reddit_complete": complete and not trimmed}
+        return items
+
+    def analyze_user(self, username, limit=1000, include_archives=True):
         token = self.get_oauth_token()
         profile = None
         submissions = []
         comments = []
         source = "Reddit (OAuth API)" if token else "Reddit (Public API)"
+        submissions_complete = False
+        comments_complete = False
+        archive_errors = {}
+        archive_sources = []
 
         print(f"Using {source}...")
         profile = self.scrape_profile_direct(username, token)
         if profile:
-            submissions = self._scrape_listing_direct(username, "submitted", self._parse_submission, token, limit)
-            comments = self._scrape_listing_direct(username, "comments", self._parse_comment, token, limit)
+            submissions, submissions_complete = self._scrape_listing_direct(
+                username, "submitted", self._parse_submission, token, limit
+            )
+            comments, comments_complete = self._scrape_listing_direct(
+                username, "comments", self._parse_comment, token, limit
+            )
 
-        if not profile or (not submissions and not comments):
-            print("Direct Reddit scraping failed or blocked (403/429). Falling back to Pullpush API...")
-            source = "Pullpush API Archive"
-            submissions = self._scrape_listing_pullpush(username, "submission", self._parse_submission, limit)
-            comments = self._scrape_listing_pullpush(username, "comment", self._parse_comment, limit)
+        reddit_ok = bool(profile and (submissions or comments))
+        # Whether everything Reddit has is loaded, which scrolling needs to know to spot missing items
+        submissions_on_reddit = reddit_ok and submissions_complete
+        comments_on_reddit = reddit_ok and comments_complete
+        if not reddit_ok:
+            print("Direct Reddit scraping failed or blocked (403/429). Falling back to all archives...")
+            submissions, submissions_complete, sub_errs, sub_srcs = self._scrape_all_archives(
+                username, "submission", self._parse_submission, limit
+            )
+            comments, comments_complete, com_errs, com_srcs = self._scrape_all_archives(
+                username, "comment", self._parse_comment, limit
+            )
+            archive_errors = {**sub_errs, **com_errs}
+            archive_sources = list(dict.fromkeys([*sub_srcs, *com_srcs]))
+            source = " + ".join(archive_sources) + " Archive" if archive_sources else "Archives (unavailable)"
 
             timestamps = [
                 item["created_utc"]
@@ -277,6 +569,28 @@ class RedditScraper:
                 "has_verified_email": True,
                 "synthesized": True,
             }
+        elif include_archives:
+            print("Reddit API succeeded; checking archives for deleted/removed content...")
+            arch_subs, arch_sub_done, sub_errs, sub_srcs = self._scrape_all_archives(
+                username, "submission", self._parse_submission, limit
+            )
+            arch_coms, arch_com_done, com_errs, com_srcs = self._scrape_all_archives(
+                username, "comment", self._parse_comment, limit
+            )
+            archive_errors = {**sub_errs, **com_errs}
+            archive_sources = list(dict.fromkeys([*sub_srcs, *com_srcs]))
+            if arch_subs:
+                floor = self._oldest_time(arch_subs) if len(arch_subs) >= limit else None
+                submissions, trimmed = self._combine(submissions, submissions_complete, arch_subs, floor, "submission")
+                submissions_on_reddit = submissions_complete and not trimmed
+                submissions_complete = submissions_on_reddit and arch_sub_done
+            if arch_coms:
+                floor = self._oldest_time(arch_coms) if len(arch_coms) >= limit else None
+                comments, trimmed = self._combine(comments, comments_complete, arch_coms, floor, "comment")
+                comments_on_reddit = comments_complete and not trimmed
+                comments_complete = comments_on_reddit and arch_com_done
+            if archive_sources:
+                source = f"{source} + {' + '.join(archive_sources)}"
 
         subreddits = {}
         for s in submissions:
@@ -326,8 +640,15 @@ class RedditScraper:
             "metadata": {
                 "scrape_time": time.time(),
                 "source": source,
+                "archive_sources": archive_sources,
+                "archive_errors": archive_errors,
                 "submissions_total": len(submissions),
                 "comments_total": len(comments),
+                "submissions_complete": submissions_complete,
+                "comments_complete": comments_complete,
+                "submissions_on_reddit": submissions_on_reddit,
+                "comments_on_reddit": comments_on_reddit,
+                "include_archives": include_archives,
                 "items_analyzed": total_actions,
             },
         }
@@ -363,6 +684,8 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/analyze":
             username = query.get("username", [""])[0].strip()
             raw_limit = query.get("limit", ["1000"])[0]
+            raw_include_archives = query.get("include_archives", ["1"])[0].strip().lower()
+            include_archives = raw_include_archives not in ("0", "false", "no")
 
             try:
                 limit = int(raw_limit)
@@ -375,11 +698,11 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(400, {"error": "Username parameter is required"})
                 return
 
-            print(f"API request: analyze user '{username}' (limit: {limit})")
+            print(f"API request: analyze user '{username}' (limit: {limit}, include_archives: {include_archives})")
             scraper = RedditScraper(load_config())
 
             try:
-                analysis = scraper.analyze_user(username, limit)
+                analysis = scraper.analyze_user(username, limit, include_archives=include_archives)
                 analysis["metadata"]["keys_failed"] = scraper.keys_failed
                 self._send_json(200, analysis)
             except Exception as e:
@@ -391,16 +714,26 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/older":
             param = lambda name: query.get(name, [""])[0].strip()
             username, kind, source = param("username"), param("kind"), param("source")
-            before, after = param("before"), param("after")
+            before, after, listed = param("before"), param("after"), param("listed")
             if (not username or kind not in ("submission", "comment") or source not in ("reddit", "archive")
-                    or not re.fullmatch(r"\d*", before, re.ASCII) or not re.fullmatch(r"(t[13]_\w+)?", after, re.ASCII)):
+                    or not re.fullmatch(r"\d*", before, re.ASCII)
+                    or not re.fullmatch(r"\d{0,9}", listed, re.ASCII) or not re.fullmatch(r"(t[13]_\w+)?", after, re.ASCII)):
                 self._send_json(400, {"error": "Bad request"})
                 return
-            items = RedditScraper(load_config()).fetch_older(username, kind, source, before, after)
+            scraper = RedditScraper(load_config())
+            items = scraper.fetch_older(
+                username, kind, source, before, after, listed=int(listed or 0),
+                include_archives=param("include_archives") != "0", reddit_complete=param("reddit_complete") == "1",
+            )
             if items is None:
+                if scraper.last_older_errors:
+                    print(f"/api/older failed for {username} ({kind}): {scraper.last_older_errors}")
                 self._send_json(502, {"error": "No answer"})
             else:
-                self._send_json(200, {"items": items})
+                payload = {"items": items, **(scraper.older_reddit or {})}
+                if scraper.last_older_errors:
+                    payload["warnings"] = scraper.last_older_errors
+                self._send_json(200, payload)
             return
 
         if path == "/api/settings":

@@ -4,6 +4,7 @@ import os
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from unittest import mock
 
 import server
@@ -67,6 +68,197 @@ class Test(unittest.TestCase):
                         "username=b&kind=comment&source=archive&before=1%26size=9", "username=b&kind=comment&source=reddit&after=t1_a%26b"):
                 self.assertEqual(json.loads(self.request("GET", "/api/older?" + bad)), {"error": "Bad request"}, bad)
             fetch.assert_not_called()
+
+    def test_older_survives_single_archive_failure(self):
+        def fake_fetch(url, headers, max_retries=3, timeout=30):
+            if "arctic-shift.photon-reddit.com" in url:
+                return None, 500
+            return {"data": [{"id": "c1", "body": "archived body", "created_utc": 1700000000, "subreddit": "test", "link_id": "t3_p1"}]}, 200
+
+        with mock.patch.object(server.RedditScraper, "fetch_url", side_effect=fake_fetch):
+            reply = json.loads(self.request("GET", "/api/older?username=bob&kind=comment&source=archive&before=1700000100"))
+        self.assertEqual(len(reply["items"]), 1)
+        self.assertEqual(reply["items"][0]["body"], "archived body")
+        self.assertEqual(reply["items"][0]["permalink"], "/r/test/comments/p1/_/c1/")
+        self.assertIn("Arctic Shift", reply["warnings"])
+
+    def test_analyze_merges_archives_and_reports_partial_error(self):
+        def fake_fetch(url, headers, max_retries=3, timeout=30):
+            if "reddit.com" in url:
+                return None, 403
+            if "arctic-shift.photon-reddit.com" in url:
+                return None, 500
+            if "search/submission" in url:
+                return {"data": [{"id": "s1", "title": "Post", "selftext": "Hello", "created_utc": 1700000100, "subreddit": "pics", "score": 5}]}, 200
+            if "search/comment" in url:
+                if "before=" not in url:
+                    # Page 1 full page of 100 items, two sharing the oldest second
+                    page1 = [
+                        {"id": f"c{i}", "body": f"msg {i}", "created_utc": 1700000200 - i, "subreddit": "pics", "score": 1}
+                        for i in range(99)
+                    ]
+                    page1.append({"id": "c99", "body": "same sec 1", "created_utc": 1700000101, "subreddit": "pics", "score": 1})
+                    return {"data": page1}, 200
+                # Page 2 fails partway
+                return None, 504
+            return None, 404
+
+        with mock.patch.object(server.RedditScraper, "fetch_url", side_effect=fake_fetch), mock.patch("time.sleep"):
+            reply = json.loads(self.request("GET", "/api/analyze?username=bob&limit=200"))
+
+        meta = reply["metadata"]
+        self.assertTrue(meta["submissions_complete"])
+        self.assertFalse(meta["comments_complete"])
+        self.assertEqual(meta["submissions_total"], 1)
+        self.assertEqual(meta["comments_total"], 100)
+        self.assertIn("Arctic Shift", meta["archive_errors"])
+        self.assertIn("PullPush", meta["archive_errors"])
+
+    def test_analyze_recovers_removed_and_deleted_items_when_reddit_works(self):
+        def fake_fetch(url, headers, max_retries=3, timeout=30):
+            if "about.json" in url:
+                return {"data": {"name": "alice", "created_utc": 1600000000, "link_karma": 10, "comment_karma": 20}}, 200
+            if "submitted.json" in url:
+                return {"data": {"children": [
+                    {"data": {"id": "p1", "title": "Removed post", "selftext": "[removed]", "is_self": True, "created_utc": 1700000500, "subreddit": "news", "score": 12, "removed_by_category": "moderator"}},
+                ], "after": None}}, 200
+            if "comments.json" in url:
+                return {"data": {"children": [
+                    {"data": {"id": "c_live", "body": "still here", "created_utc": 1700000400, "subreddit": "news", "score": 3}},
+                ], "after": None}}, 200
+            if "arctic-shift.photon-reddit.com/api/posts" in url:
+                return {"data": [
+                    {"id": "p1", "title": "Removed post", "selftext": "Original post body", "is_self": True, "created_utc": 1700000500, "subreddit": "news", "score": 10},
+                ]}, 200
+            if "arctic-shift.photon-reddit.com/api/comments" in url:
+                return {"data": [
+                    {"id": "c_live", "body": "still here", "created_utc": 1700000400, "subreddit": "news", "score": 2},
+                    {"id": "c_deleted", "body": "user deleted this later", "created_utc": 1700000450, "subreddit": "news", "score": 7},
+                ]}, 200
+            if "api.pullpush.io" in url:
+                return {"data": []}, 200
+            return None, 404
+
+        with mock.patch.object(server.RedditScraper, "fetch_url", side_effect=fake_fetch), mock.patch("time.sleep"):
+            reply = json.loads(self.request("GET", "/api/analyze?username=alice&limit=100&include_archives=1"))
+
+        subs = {s["id"]: s for s in reply["submissions"]}
+        coms = {c["id"]: c for c in reply["comments"]}
+        self.assertEqual(subs["p1"]["selftext"], "Original post body")
+        self.assertEqual(subs["p1"]["archived_status"], "recovered")
+        self.assertEqual(subs["p1"]["score"], 12)
+        self.assertEqual(coms["c_deleted"]["archived_status"], "deleted_or_removed")
+        self.assertEqual(coms["c_deleted"]["body"], "user deleted this later")
+
+
+NOW = 1_700_000_000
+
+
+def comments(numbers, gap=1000, **extra):
+    """c0 is the newest; each later number is one gap older."""
+    return [{"id": f"c{n}", "body": f"text {n}", "created_utc": NOW - n * gap, "subreddit": "x", "score": 1, **extra} for n in numbers]
+
+
+class HistoryTest(unittest.TestCase):
+    """Whole lookups against a pretend Reddit and two pretend archives, read to the end like the page does."""
+
+    def sources(self, arctic, pullpush, reddit=None):
+        def fetch(_, url, headers, max_retries=3, timeout=30):
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+            for host, data in (("arctic-shift", arctic), ("pullpush", pullpush)):
+                if host in url:
+                    if "/posts/" in url or "/submission/" in url:
+                        return {"data": []}, 200
+                    size = int(query.get("limit") or query.get("size"))
+                    return {"data": [dict(d) for d in data if d["created_utc"] < int(query.get("before") or NOW + 9)][:size]}, 200
+            if reddit is None:
+                return None, 403
+            if "about.json" in url:
+                return {"data": {"name": "bob", "created_utc": 1}}, 200
+            if "submitted.json" in url:
+                return {"data": {"children": [], "after": None}}, 200
+            listing = reddit[:1000]
+            start = next((i + 1 for i, d in enumerate(listing) if "t1_" + d["id"] == query.get("after")), 0)
+            page = listing[start:start + 100]
+            after = "t1_" + page[-1]["id"] if page and start + 100 < len(listing) else None
+            return {"data": {"children": [{"data": dict(d)} for d in page], "after": after}}, 200
+
+        for patch in (mock.patch.object(server.RedditScraper, "fetch_url", fetch), mock.patch("time.sleep"), mock.patch("builtins.print")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def read_everything(self, limit=100):
+        result = server.RedditScraper().analyze_user("bob", limit)
+        meta = result["metadata"]
+        found = {c["id"]: c for c in result["comments"]}
+        on_reddit = meta["comments_on_reddit"]
+        source = "archive" if result["profile"].get("synthesized") or on_reddit else "reddit"
+        done = meta["comments_complete"]
+        while not done:
+            scraper = server.RedditScraper()
+            before = int(min(c["created_utc"] for c in found.values())) + 1
+            listed = [c for c in found.values() if "Reddit" in c["sources"]]
+            after = "t1_" + min(reversed(listed), key=lambda c: c["created_utc"])["id"] if listed else None
+            page = scraper.fetch_older("bob", "comment", source, before, after, listed=len(listed), reddit_complete=on_reddit)
+            fresh = {c["id"]: c for c in page if c["id"] not in found}
+            found.update(fresh)
+            if scraper.older_reddit and scraper.older_reddit["reddit_done"]:
+                source, on_reddit = "archive", scraper.older_reddit["reddit_complete"]
+            elif not fresh and source == "reddit":
+                source = "archive"
+            elif not fresh:
+                done = True
+        return found
+
+    def marked(self, found, status="deleted_or_removed"):
+        return {id for id, c in found.items() if c.get("archived_status") == status}
+
+    def test_items_past_reddits_listing_limit_are_not_called_deleted(self):
+        everything = comments(range(1400))
+        self.sources(everything[:600] + everything[990:], [], reddit=everything[:990])
+        found = self.read_everything(limit=1000)
+        self.assertEqual(len(found), 1400)
+        self.assertEqual(self.marked(found), set())
+
+    def test_items_posted_in_the_same_second_are_not_called_deleted(self):
+        everything = comments(range(300), gap=0)
+        for n, c in enumerate(everything):
+            c["created_utc"] -= n // 3 * 50  # threes share a second, so pages of 100 split one
+        self.sources(everything, [], reddit=everything)
+        self.assertEqual(self.marked(self.read_everything()), set())
+
+    def test_scrolling_finds_what_only_one_archive_has(self):
+        sparse = comments(range(60), gap=10_000)
+        for c in sparse:
+            c.update(id="p" + c["id"], created_utc=c["created_utc"] - 500)
+        self.sources(comments(range(600)), sparse)
+        self.assertEqual(len(self.read_everything()), 660)
+
+    def test_without_reddit_one_archive_can_show_what_the_other_saw_removed(self):
+        for gone_first in (True, False):
+            pair = [comments([0], body="[removed]"), comments([0], body="rude words")]
+            self.sources(*(pair if gone_first else reversed(pair)))
+            comment = self.read_everything()["c0"]
+            self.assertEqual((comment["body"], comment.get("archived_status")), ("rude words", "recovered"))
+
+    def test_deletions_are_marked_in_every_batch(self):
+        everything = comments(range(500))
+        deleted = {c["id"] for c in everything[::10]}
+        self.sources(everything, [], reddit=[c for c in everything if c["id"] not in deleted])
+        found = self.read_everything()
+        self.assertEqual(len(found), 500)
+        self.assertEqual(self.marked(found), deleted)
+
+    def test_a_first_load_cut_off_at_the_limit_is_not_complete(self):
+        second = comments(range(80))
+        for c in second:
+            c.update(id="p" + c["id"], created_utc=c["created_utc"] - 500)
+        self.sources(comments(range(60)), second)
+        self.assertEqual(len(self.read_everything()), 140)
+
+    def test_an_archive_is_read_past_the_overlap_between_pages(self):
+        self.sources(comments(range(700)), [])
+        self.assertEqual(len(self.read_everything(limit=250)), 700)
 
 
 if __name__ == "__main__":
