@@ -150,7 +150,7 @@ function initApp() {
     $("picked-close").addEventListener("click", () => pickStar(null));
     $("legacy-views").addEventListener("click", (e) => {
         const button = e.target.closest("button");
-        if (button) setLegacyView(button.dataset.view);
+        if (button) setLegacyView(button.dataset.view === legacyView ? "all" : button.dataset.view); // the same one again unselects it
     });
     const saved = localStorage.getItem("rudeWords");
     useRudeWords(saved === null ? RUDE_WORDS : saved.split("\n"));
@@ -237,9 +237,10 @@ function setLegacy(on) {
 
 /* What legacy mode singles out, in the list and on the star chart */
 const LEGACY_VIEWS = {
-    // Only while investigating one subreddit: lists all of it, and its red stars are the ones taken down
-    all: { test: () => true, stars: wasTakenDown, label: "Missing, removed or recovered", none: "Nothing from this subreddit so far." },
+    // No filter: lists everything, and the red stars are the ones taken down
+    all: { test: () => true, stars: wasTakenDown, label: "Missing, removed or recovered", none: "Nothing here so far." },
     gone: { test: wasTakenDown, label: "Missing, removed or recovered", none: "Nothing deleted, removed or recovered so far." },
+    recovered: { test: (item) => item.archived_status === "recovered", label: "Recovered", none: "Nothing recovered so far." },
     rude: { test: isRude, label: "Rude", none: "No rude words so far." },
     both: { test: (item) => wasTakenDown(item) && isRude(item), label: "Rude and taken down", none: "Nothing rude was taken down so far." }
 };
@@ -280,7 +281,6 @@ function showInvestigating() {
     $("investigating").hidden = !investigating;
     document.querySelector(".timeline").classList.toggle("spread", Boolean(investigating));
     $("investigating-name").textContent = investigating ? `r/${investigating}` : "";
-    document.querySelector('#legacy-views [data-view="all"]').hidden = !investigating;
 }
 
 addEventListener("popstate", () => {
@@ -1376,7 +1376,7 @@ function renderItem(item) {
 }
 
 function highlightKeyword(text, keyword) {
-    const rude = legacy && legacyView !== "gone" && rudePattern;
+    const rude = legacy && ["rude", "both"].includes(legacyView) && rudePattern;
     if (!text || (!keyword && !rude)) return escapeHtml(text);
 
     // Split the raw text and escape each piece, so a match can't land inside an entity like &amp;
