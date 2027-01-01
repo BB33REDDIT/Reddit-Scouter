@@ -138,6 +138,14 @@ function initApp() {
 
     document.querySelector(".band").addEventListener("click", handleMoonClick);
 
+    // Read from the canvas itself: the chart's own click event can arrive late or not at all
+    $("chart-timeline").addEventListener("click", (e) => {
+        if (!legacy || !timelineChart) return;
+        const [hit] = timelineChart.getElementsAtEventForMode(e, "nearest", { intersect: true }, true);
+        const item = hit ? timelineChart.data.datasets[hit.datasetIndex].data[hit.index].item : null;
+        pickStar(item === picked ? null : item); // the same star again, or empty sky, unselects
+    });
+    $("picked-close").addEventListener("click", () => pickStar(null));
     $("legacy-views").addEventListener("click", (e) => {
         const button = e.target.closest("button");
         if (button) setLegacyView(button.dataset.view);
@@ -210,6 +218,7 @@ function setLegacy(on) {
     legacy = on;
     document.body.classList.toggle("legacy", on);
     playLegacyClip(on);
+    pickStar(null);
     if (on) meteorShower();
     else endShower?.();
     setMoonPhase(on ? 0.5 : moonTonight()); // eclipses only happen at full moon
@@ -238,6 +247,7 @@ function setLegacyView(view) {
 
 function refreshLegacy() {
     if (!legacy || !profileData) return;
+    pickStar(picked); // its highlighted words may have changed
     renderLegacyViews();
     renderTimeline(false);
     applyFiltersAndRender();
@@ -468,6 +478,7 @@ function renderDashboard(data) {
         failed: false
     };
 
+    pickStar(null);
     document.body.classList.add("loaded");
     $("profile").hidden = false;
     $("results").hidden = false;
@@ -646,14 +657,22 @@ function resetFilters() {
     applyFiltersAndRender();
 }
 
-// In legacy mode, picking a single subreddit joins its stars into a constellation
-const litSubreddit = () => legacy && selectedSubreddits.size === 1 && Object.keys(rawSubreddits).length > 1 ? [...selectedSubreddits][0] : null;
+// In legacy mode, picking a star shows its post or comment and joins its subreddit's stars into a constellation.
+// The list and its filters stay as they are.
+let picked = null;
 let lit = { sub: null, at: 0 };
+
+function pickStar(item) {
+    picked = item;
+    $("picked").hidden = !item;
+    $("picked-item").replaceChildren(...(item ? [renderItem(item)] : []));
+    timelineChart?.draw();
+}
 
 const constellation = {
     id: "constellation",
     beforeDatasetsDraw(chart) {
-        const sub = litSubreddit();
+        const sub = picked?.subreddit ?? null;
         if (sub !== lit.sub) lit = { sub, at: performance.now() };
         if (!sub) return;
 
@@ -684,6 +703,12 @@ const constellation = {
         ctx.beginPath();
         chart.$joined.points.filter(p => !p.found).forEach(p => { ctx.moveTo(p.x + 3, p.y); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); });
         ctx.fill();
+        const { x, y } = chart.scales, date = new Date(picked.created_utc * 1000);
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(x.getPixelForValue(date.getTime()), y.getPixelForValue(date.getHours() + date.getMinutes() / 60), 9, 0, Math.PI * 2);
+        ctx.stroke();
         ctx.restore();
     }
 };
@@ -759,13 +784,6 @@ function renderTimeline(animate) {
         },
         plugins: [constellation],
         options: {
-            onClick: (_, [hit], chart) => {
-                if (!legacy || !hit) return;
-                const sub = chart.data.datasets[hit.datasetIndex].data[hit.index].item.subreddit;
-                if (sub !== litSubreddit()) return showOnlySubreddit(sub);
-                selectAllSubreddits();
-                applyFiltersAndRender();
-            },
             responsive: true,
             maintainAspectRatio: false,
             // Stars come out from the oldest to the newest
@@ -896,7 +914,6 @@ function renderGoneCount() {
 function applyFiltersAndRender() {
     filterItems();
     renderHistoryList();
-    if (litSubreddit() !== lit.sub) timelineChart?.draw();
 }
 
 function filterItems() {

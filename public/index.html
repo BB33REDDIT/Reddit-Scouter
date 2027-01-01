@@ -67,6 +67,10 @@
                 <canvas id="chart-timeline" role="img" aria-label="Every post and comment as a star, placed by date and time of day"></canvas>
                 <p id="timeline-missing" hidden>The star chart couldn't load because its chart library is downloaded from the internet. Everything else still works.</p>
             </div>
+            <div id="picked" class="picked" role="region" aria-label="Picked star" hidden>
+                <button type="button" id="picked-close" aria-label="Unselect">×</button>
+                <div id="picked-item" aria-live="polite"></div>
+            </div>
             <div class="tabs" role="tablist">
                 <button type="button" role="tab" class="tab-btn" id="tab-btn-history" aria-controls="tab-history" aria-selected="true">History (<span id="tab-records-count">0</span>)</button>
                 <button type="button" role="tab" class="tab-btn" id="tab-btn-subreddits" aria-controls="tab-subreddits" aria-selected="false">Subreddits (<span id="tab-subreddit-count">0</span>)</button>
