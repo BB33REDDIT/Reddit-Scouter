@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark">
+    <title>Reddit Scouter</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Reddit+Sans:wght@400;600;800&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header class="band">
+        <canvas id="sky" aria-hidden="true"></canvas>
+        <canvas id="moon" width="576" height="576" aria-hidden="true"></canvas>
+        <div class="wrap masthead">
+            <p class="brand">Reddit Scouter</p>
+            <h1>Look up a Reddit user</h1>
+
+            <form id="search-form" class="search-form">
+                <label class="username-field">
+                    <span aria-hidden="true">u/</span>
+                    <input type="text" id="search-username" aria-label="Reddit username" placeholder="username" required autofocus autocomplete="off" autocapitalize="none" spellcheck="false">
+                </label>
+                <fieldset class="limit">
+                    <legend>Start with this many posts and comments each</legend>
+                    <label><input type="radio" name="limit" value="100" checked><canvas data-phase="0.15" width="48" height="48" aria-hidden="true"></canvas>100</label>
+                    <label><input type="radio" name="limit" value="250"><canvas data-phase="0.25" width="48" height="48" aria-hidden="true"></canvas>250</label>
+                    <label><input type="radio" name="limit" value="500"><canvas data-phase="0.36" width="48" height="48" aria-hidden="true"></canvas>500</label>
+                    <label><input type="radio" name="limit" value="1000"><canvas data-phase="0.5" width="48" height="48" aria-hidden="true"></canvas>1,000</label>
+                </fieldset>
+                <button type="submit" id="btn-search-submit" class="btn-primary">Look up</button>
+            </form>
+
+            <button type="button" id="btn-settings-open" class="link keys">API keys</button>
+
+            <div id="search-loading" class="loading" hidden>
+                <canvas id="loading-moon" width="56" height="56" aria-hidden="true"></canvas>
+                <p><span id="load-status" role="status"></span> <span id="load-elapsed" aria-hidden="true"></span></p>
+                <button type="button" id="leave-game" class="btn-primary" hidden></button>
+            </div>
+            <p id="search-error" class="error" role="alert" hidden></p>
+
+            <p id="legacy-note" class="legacy-only" role="status"></p>
+            <p class="hint">Loads their recent posts and comments, the subreddits they use and the words they repeat. Filter the history, then export it as CSV or JSON.</p>
+        </div>
+
+        <div id="profile" class="wrap profile" hidden>
+            <div class="identity">
+                <div class="avatar">
+                    <span id="profile-initial" aria-hidden="true"></span>
+                    <img id="profile-avatar-img" alt="" hidden>
+                </div>
+                <div>
+                    <h2 id="profile-username"></h2>
+                    <p id="profile-since"></p>
+                    <p id="profile-source"></p>
+                    <p class="profile-links">
+                        <a id="link-reddit" target="_blank" rel="noopener noreferrer">Reddit profile</a>
+                        <a id="link-reveddit" class="legacy-only" target="_blank" rel="noopener noreferrer">Reveddit (needs its extension)</a>
+                    </p>
+                </div>
+            </div>
+            <dl class="facts" id="profile-facts"></dl>
+            <div class="timeline">
+                <canvas id="chart-timeline" role="img" aria-label="Every post and comment as a star, placed by date and time of day"></canvas>
+                <p id="timeline-missing" hidden>The star chart couldn't load because its chart library is downloaded from the internet. Everything else still works.</p>
+            </div>
+            <div class="tabs" role="tablist">
+                <button type="button" role="tab" class="tab-btn" id="tab-btn-history" aria-controls="tab-history" aria-selected="true">History (<span id="tab-records-count">0</span>)</button>
+                <button type="button" role="tab" class="tab-btn" id="tab-btn-subreddits" aria-controls="tab-subreddits" aria-selected="false">Subreddits (<span id="tab-subreddit-count">0</span>)</button>
+                <button type="button" role="tab" class="tab-btn" id="tab-btn-words" aria-controls="tab-words" aria-selected="false">Words</button>
+            </div>
+        </div>
+    </header>
+
+    <section id="wait" aria-label="A game to play while you wait" hidden>
+        <iframe id="game" title="Lickety swing"></iframe>
+    </section>
+
+    <main id="results" class="wrap" hidden>
+        <section id="tab-history" class="tab-pane history" role="tabpanel" aria-labelledby="tab-btn-history">
+            <details id="filters" class="filters" open>
+                <summary>Filters</summary>
+                <div class="filters-body">
+                    <label>Contains
+                        <input type="search" id="filter-keyword" placeholder="Word or phrase">
+                    </label>
+                    <label>Show
+                        <select id="filter-type">
+                            <option value="all">Posts and comments</option>
+                            <option value="submissions">Posts only</option>
+                            <option value="comments">Comments only</option>
+                        </select>
+                    </label>
+                    <div class="date-range">
+                        <label>From <input type="date" id="filter-date-start"></label>
+                        <label>To <input type="date" id="filter-date-end"></label>
+                    </div>
+                    <label>Minimum score
+                        <input type="number" id="filter-score" placeholder="Any" step="1">
+                    </label>
+                    <fieldset class="legacy-only">
+                        <legend>Legacy features</legend>
+                        <label class="check">
+                            <input type="checkbox" id="filter-deleted-only">
+                            Deleted or removed only
+                        </label>
+                    </fieldset>
+                    <fieldset>
+                        <legend>Subreddits</legend>
+                        <div class="sub-actions">
+                            <button type="button" class="link" id="sub-select-all">Select all</button>
+                            <button type="button" class="link" id="sub-clear-all">Select none</button>
+                        </div>
+                        <div class="sub-list" id="filter-subreddit-list"></div>
+                    </fieldset>
+                </div>
+            </details>
+
+            <div class="history-main">
+                <div class="history-bar">
+                    <p id="result-count" role="status"></p>
+                    <select id="sort-select" aria-label="Sort by">
+                        <option value="date-newest">Newest first</option>
+                        <option value="date-oldest">Oldest first</option>
+                        <option value="score-highest">Highest score</option>
+                        <option value="score-lowest">Lowest score</option>
+                    </select>
+                    <button type="button" id="btn-auto" aria-pressed="true" title="Load older posts and comments as you scroll">Auto-load older</button>
+                    <button type="button" id="btn-export-csv">Export CSV</button>
+                    <button type="button" id="btn-export-json">Export JSON</button>
+                </div>
+                <div id="active-filter-badges" class="filter-badges"></div>
+                <div id="posts-list-container"></div>
+                <div id="load-more" class="load-more">
+                    <canvas id="older-moon" width="56" height="56" aria-hidden="true" hidden></canvas>
+                    <p id="older-text" role="status"></p>
+                    <button type="button" id="btn-retry" hidden>Try again</button>
+                </div>
+                <div id="history-pagination" class="pagination"></div>
+            </div>
+        </section>
+
+        <section id="tab-subreddits" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-subreddits" hidden>
+            <p class="note">Pick a subreddit to see only that part of the history.</p>
+            <div class="table-wrapper">
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">Subreddit</th>
+                            <th scope="col">Posts</th>
+                            <th scope="col">Comments</th>
+                            <th scope="col">Total</th>
+                            <th scope="col">Share</th>
+                            <th scope="col">Score</th>
+                            <th scope="col">Average</th>
+                        </tr>
+                    </thead>
+                    <tbody id="subreddit-table-body"></tbody>
+                </table>
+            </div>
+        </section>
+
+        <section id="tab-words" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-words" hidden>
+            <p class="note">Most used words in titles, posts and comments. Pick one to see where it appears.</p>
+            <ol id="word-list" class="word-list"></ol>
+        </section>
+    </main>
+
+    <dialog id="settings-dialog" aria-labelledby="settings-title">
+        <form id="settings-form">
+            <h2 id="settings-title">Reddit API keys</h2>
+            <p>If you already have approved Reddit API keys, add them here to load history from Reddit directly. Without them, Reddit often blocks the request and a backup source is used, which can be slow or out of date.</p>
+            <label>Client ID
+                <input type="text" id="set-client-id" autocomplete="off" spellcheck="false">
+                <small>The short code under “personal use script”.</small>
+            </label>
+            <label>Client secret
+                <input type="password" id="set-client-secret" autocomplete="off">
+                <small id="secret-hint"></small>
+            </label>
+            <label>User agent
+                <input type="text" id="set-user-agent" placeholder="python:my_app:v1.0.0 (by /u/yourname)" spellcheck="false">
+                <small>How your requests identify themselves to Reddit. Leave blank for the default.</small>
+            </label>
+            <p id="settings-error" class="error" role="alert" hidden></p>
+            <div class="dialog-actions">
+                <button type="button" id="btn-settings-cancel">Cancel</button>
+                <button type="submit" class="btn-primary">Save keys</button>
+            </div>
+        </form>
+    </dialog>
+
+    <script src="sky.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>

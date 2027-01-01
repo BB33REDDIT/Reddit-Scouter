@@ -1,0 +1,1087 @@
+let profileData = null;
+let rawSubmissions = [];
+let rawComments = [];
+let rawSubreddits = {};
+let metadata = null;
+
+let combinedItems = [];
+let filteredItems = [];
+
+let currentKeyword = "";
+let currentType = "all";
+let selectedSubreddits = new Set();
+let dateStart = null;
+let dateEnd = null;
+let minScore = null;
+let sortBy = "date-newest";
+
+let currentPage = 1;
+const itemsPerPage = 25;
+
+let autoLoad = true;
+let shownCount = 0; // rows on screen while auto-loading
+let legacy = false; // turned on by clicking the moon, see handleMoonClick()
+let older = null; // what is left to fetch for the profile on screen, see loadOlder()
+
+let timelineChart = null;
+
+const STOP_WORDS = new Set([
+    'the', 'a', 'and', 'to', 'of', 'in', 'is', 'that', 'it', 'for', 'on', 'with', 'as', 'this', 'was', 'at', 'by',
+    'an', 'be', 'are', 'from', 'or', 'you', 'i', 'my', 'but', 'not', 'have', 'your', 'we', 'they', 'he', 'she',
+    'his', 'her', 'me', 'them', 'about', 'just', 'more', 'out', 'up', 'so', 'can', 'if', 'like', 'how', 'what',
+    'who', 'when', 'where', 'why', 'has', 'had', 'been', 'would', 'should', 'could', 'will', 'do', 'does', 'did',
+    'make', 'get', 'go', 'into', 'some', 'than', 'then', 'its', 'their', 'only', 'other', 'new', 'no', 'yes', 'now',
+    'any', 'very', 'too', 'also', 'people', 'reddit', 'post', 'comment', 'http', 'https', 'www', 'com', 'amp', 'deleted', 'removed'
+]);
+
+const $ = (id) => document.getElementById(id);
+
+function escapeHtml(str) {
+    if (str === null || str === undefined) return "";
+    return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+// Reddit sends &, < and > HTML-escaped, and its editor leaves &#x200B; and &nbsp; in the text.
+function decodeReddit(str) {
+    return str && str
+        .replace(/&(amp|lt|gt);/g, (_, name) => ({ amp: "&", lt: "<", gt: ">" })[name])
+        .replace(/&#x200B;|&nbsp;/gi, " ");
+}
+
+document.addEventListener("DOMContentLoaded", initApp);
+
+function initApp() {
+    const dialog = $("settings-dialog");
+    $("btn-settings-open").addEventListener("click", () => {
+        $("settings-error").hidden = true;
+        loadSettingsToForm();
+        dialog.showModal();
+    });
+    $("btn-settings-cancel").addEventListener("click", () => dialog.close());
+    $("settings-form").addEventListener("submit", handleSettingsSubmit);
+    $("search-form").addEventListener("submit", handleSearchSubmit);
+
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+        btn.addEventListener("click", () => showTab(btn.getAttribute("aria-controls")));
+    });
+
+    $("filter-keyword").addEventListener("input", (e) => {
+        currentKeyword = e.target.value.trim().toLowerCase();
+        applyFiltersAndRender();
+    });
+    $("filter-type").addEventListener("change", (e) => {
+        currentType = e.target.value;
+        applyFiltersAndRender();
+    });
+    $("filter-score").addEventListener("input", (e) => {
+        minScore = e.target.value === "" ? null : Number(e.target.value);
+        applyFiltersAndRender();
+    });
+    $("filter-date-start").addEventListener("change", (e) => {
+        dateStart = e.target.value ? new Date(`${e.target.value}T00:00:00`).getTime() / 1000 : null;
+        applyFiltersAndRender();
+    });
+    $("filter-date-end").addEventListener("change", (e) => {
+        dateEnd = e.target.value ? new Date(`${e.target.value}T23:59:59`).getTime() / 1000 : null;
+        applyFiltersAndRender();
+    });
+    $("filter-deleted-only").addEventListener("change", applyFiltersAndRender);
+    $("sort-select").addEventListener("change", (e) => {
+        sortBy = e.target.value;
+        applyFiltersAndRender();
+    });
+    $("sub-select-all").addEventListener("click", () => {
+        selectAllSubreddits();
+        applyFiltersAndRender();
+    });
+    $("sub-clear-all").addEventListener("click", () => {
+        selectedSubreddits.clear();
+        updateSubredditCheckboxes();
+        applyFiltersAndRender();
+    });
+
+    $("btn-auto").addEventListener("click", toggleAutoLoad);
+    $("btn-retry").addEventListener("click", () => {
+        older.failed = false;
+        fillHistory();
+    });
+    addEventListener("scroll", fillHistory, { passive: true });
+    addEventListener("resize", fillHistory);
+    document.addEventListener("visibilitychange", fillHistory);
+
+    $("btn-export-csv").addEventListener("click", exportToCSV);
+    $("btn-export-json").addEventListener("click", exportToJSON);
+
+    // The open/close toggle only exists on narrow screens, so wide ones must always be open
+    const narrow = matchMedia("(max-width: 860px)");
+    const fitFilters = () => { $("filters").open = !narrow.matches; };
+    narrow.addEventListener("change", fitFilters);
+    fitFilters();
+
+    document.querySelector(".band").addEventListener("click", handleMoonClick);
+
+    checkSettingsConfigured();
+}
+
+/* Easter egg: five quick clicks on the moon turn it into a blood moon and bring out the legacy
+   features (deleted and removed items, the archive's name, Reveddit). Five more put them away. */
+let moonClicks = 0;
+let moonTimer = 0;
+
+function handleMoonClick(e) {
+    if (e.target.closest("button, input, label, a, select")) return;
+    const moon = $("moon").getBoundingClientRect();
+    const fromCenter = Math.hypot(e.clientX - moon.left - moon.width / 2, e.clientY - moon.top - moon.height / 2);
+    if (fromCenter > moon.width / 2) return;
+
+    clearTimeout(moonTimer);
+    moonClicks++;
+    if (moonClicks === 5) setLegacy(!legacy);
+    else moonTimer = setTimeout(() => { moonClicks = 0; showBlood(); }, 1500);
+    if (moonClicks === 5) moonClicks = 0;
+    showBlood();
+}
+
+// The moon reddens, or fades back, a little with every click
+function showBlood() {
+    bloodTo(legacy ? 1 - moonClicks / 5 : moonClicks / 5);
+}
+
+function setLegacy(on) {
+    legacy = on;
+    document.body.classList.toggle("legacy", on);
+    $("legacy-note").textContent = on ? "Legacy features are on. Click the moon five times to put them away." : "";
+    setMoonPhase(on ? 0.5 : moonTonight()); // eclipses only happen at full moon
+    $("filter-deleted-only").checked = false;
+    if (!profileData) return;
+
+    const allSelected = Object.keys(rawSubreddits).every(sub => selectedSubreddits.has(sub));
+    rawSubreddits = tallySubreddits();
+    if (allSelected) Object.keys(rawSubreddits).forEach(sub => selectedSubreddits.add(sub));
+    renderTotals(false);
+    updateSubredditCheckboxes();
+    applyFiltersAndRender();
+}
+
+// Items whose text is gone are only shown with the legacy features on
+function isGone(item) {
+    return [item.title, item.selftext, item.body].some(text => /^\[\s*(deleted|removed)\b[^\]]*\]$/i.test((text || "").trim()));
+}
+
+function visibleItems() {
+    return legacy ? combinedItems : combinedItems.filter(item => !isGone(item));
+}
+
+function showTab(paneId) {
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+        btn.setAttribute("aria-selected", btn.getAttribute("aria-controls") === paneId);
+    });
+    document.querySelectorAll(".tab-pane").forEach(pane => { pane.hidden = pane.id !== paneId; });
+    fillHistory();
+}
+
+async function checkSettingsConfigured() {
+    try {
+        const settings = await (await fetch("/api/settings")).json();
+        $("btn-settings-open").textContent = settings.client_id && settings.has_secret ? "API keys saved" : "API keys";
+    } catch (e) {
+        console.error("Error checking settings:", e);
+    }
+}
+
+async function loadSettingsToForm() {
+    try {
+        const settings = await (await fetch("/api/settings")).json();
+        $("set-client-id").value = settings.client_id || "";
+        $("set-user-agent").value = settings.user_agent || "";
+        $("set-client-secret").value = "";
+        $("secret-hint").textContent = settings.has_secret ? "A secret is saved. Leave blank to keep it, or clear the client ID to remove both." : "";
+    } catch (e) {
+        console.error("Error loading settings:", e);
+    }
+}
+
+async function handleSettingsSubmit(e) {
+    e.preventDefault();
+    const btnSubmit = e.submitter;
+    const errorText = $("settings-error");
+    btnSubmit.disabled = true;
+    errorText.hidden = true;
+
+    try {
+        const res = await fetch("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                client_id: $("set-client-id").value,
+                client_secret: $("set-client-secret").value,
+                user_agent: $("set-user-agent").value
+            })
+        });
+        if (!res.ok) throw new Error(`Server returned ${res.status}`);
+        $("settings-dialog").close();
+        checkSettingsConfigured();
+    } catch (err) {
+        console.error("Error saving settings:", err);
+        errorText.textContent = "Keys weren't saved. Check that server.py is running and can write config.json.";
+        errorText.hidden = false;
+    } finally {
+        btnSubmit.disabled = false;
+    }
+}
+
+async function handleSearchSubmit(e) {
+    e.preventDefault();
+    const username = $("search-username").value.trim().replace(/^\/?u\//i, "");
+    if (!username) return;
+    $("search-username").value = username;
+
+    const started = Date.now();
+    const showElapsed = () => {
+        $("load-elapsed").textContent = `${Math.round((Date.now() - started) / 1000)}s`;
+    };
+    $("btn-search-submit").disabled = true;
+    $("search-error").hidden = true;
+    $("load-status").textContent = `Loading u/${username}. Long histories can take a few minutes.`;
+    $("search-loading").hidden = false;
+    showElapsed();
+    const stopMoon = spinMoon($("loading-moon"));
+    const timer = setInterval(showElapsed, 1000);
+    const gameTimer = setTimeout(openGame, 1500); // quick lookups skip the game
+
+    try {
+        const data = await lookUp(username, document.querySelector('input[name="limit"]:checked').value).finally(() => {
+            clearInterval(timer);
+            clearTimeout(gameTimer);
+            stopMoon();
+        });
+        await playerReady(`u/${username} is ready.`, "Show results");
+        closeGame();
+        renderDashboard(data);
+    } catch (error) {
+        console.error("Lookup failed:", error);
+        const message = `Couldn't load u/${username}: ${error.message}`;
+        await playerReady(message, "Close game");
+        closeGame();
+        showSearchError(message);
+    } finally {
+        $("search-loading").hidden = true;
+        $("btn-search-submit").disabled = false;
+    }
+}
+
+async function lookUp(username, limit) {
+    let response;
+    try {
+        response = await fetch(`/api/analyze?username=${encodeURIComponent(username)}&limit=${encodeURIComponent(limit)}`);
+    } catch {
+        throw new Error("can't reach the local server. Check that server.py is still running.");
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `server returned ${response.status}`);
+    if (data.metadata.items_analyzed === 0) {
+        throw new Error(`no posts or comments found. Check the spelling. The source may also be refusing requests right now.${keysNote(data.metadata)}`);
+    }
+    return data;
+}
+
+let gameTouched = false;
+
+function openGame() {
+    const frame = $("game");
+    gameTouched = false;
+    if (!frame.src) {
+        frame.addEventListener("load", () => {
+            for (const type of ["pointerdown", "keydown"]) {
+                frame.contentWindow.addEventListener(type, () => { gameTouched = true; });
+            }
+        });
+        frame.src = "game.html";
+    }
+    $("wait").hidden = false;
+    document.body.classList.add("waiting");
+}
+
+// Hidden, not unloaded: the game pauses itself and can be picked up on the next lookup.
+function closeGame() {
+    if ($("wait").hidden) return;
+    $("wait").hidden = true;
+    document.body.classList.remove("waiting");
+    if (!document.body.classList.contains("loaded")) startSky();
+}
+
+// Never pull the screen away from someone who is mid-game.
+async function playerReady(message, buttonLabel) {
+    if ($("wait").hidden || !gameTouched) return;
+    $("load-status").textContent = message;
+    $("load-elapsed").textContent = "";
+    const button = $("leave-game");
+    button.textContent = buttonLabel;
+    button.hidden = false;
+    await new Promise(resolve => button.addEventListener("click", resolve, { once: true }));
+    button.hidden = true;
+}
+
+function showSearchError(message) {
+    $("search-error").textContent = message;
+    $("search-error").hidden = false;
+}
+
+function keysNote(meta) {
+    return meta.keys_failed ? " Your saved API keys didn't work. Check them under API keys." : "";
+}
+
+function renderDashboard(data) {
+    profileData = data.profile;
+    rawSubmissions = data.submissions || [];
+    rawComments = data.comments || [];
+    metadata = data.metadata;
+    combinedItems = [
+        ...rawSubmissions.map(s => cleanItem(s, "submission")),
+        ...rawComments.map(c => cleanItem(c, "comment"))
+    ];
+    rawSubreddits = tallySubreddits();
+    const source = profileData.synthesized ? "archive" : "reddit";
+    older = { submission: { source, done: false }, comment: { source, done: false }, busy: false, failed: false };
+
+    document.body.classList.add("loaded");
+    $("profile").hidden = false;
+    $("results").hidden = false;
+
+    renderAvatar();
+    renderTotals(true);
+    resetFilters();
+    showTab("tab-history");
+}
+
+function cleanItem(item, type) {
+    const clean = { ...item, type };
+    ["title", "selftext", "body", "link_title", "url"].forEach(key => { clean[key] = decodeReddit(clean[key]); });
+    return clean;
+}
+
+function tallySubreddits() {
+    const subs = {};
+    const items = visibleItems();
+    items.forEach(item => {
+        const sub = subs[item.subreddit] ??= { submissions_count: 0, comments_count: 0, total_score: 0 };
+        sub[item.type === "submission" ? "submissions_count" : "comments_count"]++;
+        sub.total_score += item.score || 0;
+    });
+    Object.values(subs).forEach(sub => {
+        sub.percentage = Math.round((sub.submissions_count + sub.comments_count) / items.length * 10000) / 100;
+    });
+    return subs;
+}
+
+// Everything that sums up the loaded items, redrawn whenever more arrive
+function renderTotals(animate) {
+    renderProfile();
+    renderSubredditFilter();
+    renderTimeline(animate);
+    renderWords();
+    renderSubredditsTable();
+}
+
+function renderAvatar() {
+    const avatar = $("profile-avatar-img");
+    $("profile-initial").textContent = profileData.name.charAt(0).toUpperCase();
+    avatar.hidden = true;
+    avatar.removeAttribute("src");
+    if (profileData.profile_img) {
+        avatar.onload = () => { avatar.hidden = false; };
+        // The image host rejects this URL without its signed query string
+        avatar.src = decodeReddit(profileData.profile_img);
+    }
+}
+
+function renderProfile() {
+    $("profile-username").textContent = `u/${profileData.name}`;
+    $("profile-source").textContent = (legacy ? `Data from ${metadata.source}.` : "") + keysNote(metadata);
+    const user = encodeURIComponent(profileData.name);
+    $("link-reddit").href = `https://www.reddit.com/user/${user}/`;
+    $("link-reveddit").href = `https://www.reveddit.com/y/${user}/`;
+
+    // Without a Reddit profile the server fills these in from the oldest archived item and summed scores.
+    const fromArchive = profileData.synthesized;
+    const since = profileData.created_utc
+        ? new Date(profileData.created_utc * 1000).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })
+        : "unknown";
+    $("profile-since").textContent = `${fromArchive ? "Oldest item loaded:" : "Joined"} ${since}`;
+
+    const oneDecimal = (n) => (Math.round(n * 10) / 10).toLocaleString();
+    const items = visibleItems();
+    const posts = items.filter(item => item.type === "submission").length;
+    const comments = items.length - posts;
+    const totalScore = items.reduce((acc, item) => acc + (item.score || 0), 0);
+    const facts = [
+        [fromArchive ? "Total score" : "Karma", profileData.total_karma.toLocaleString()],
+        ["Posts loaded", posts.toLocaleString()],
+        [fromArchive ? "Post score" : "Post karma", profileData.link_karma.toLocaleString()],
+        ["Comments loaded", comments.toLocaleString()],
+        [fromArchive ? "Comment score" : "Comment karma", profileData.comment_karma.toLocaleString()],
+        ["Comments per post", posts ? oneDecimal(comments / posts) : "No posts"],
+        ["Average score", oneDecimal(totalScore / (items.length || 1))]
+    ];
+    $("profile-facts").innerHTML = facts.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("");
+}
+
+// Sorted here because JS objects always list all-number names such as r/196 first.
+function subredditsByActivity() {
+    const total = ([, d]) => d.submissions_count + d.comments_count;
+    return Object.entries(rawSubreddits).sort((a, b) => total(b) - total(a));
+}
+
+function renderSubredditFilter() {
+    const list = $("filter-subreddit-list");
+    list.innerHTML = "";
+
+    subredditsByActivity().forEach(([subName, subData]) => {
+        const safeSub = escapeHtml(subName);
+        const item = document.createElement("label");
+        item.className = "sub-item";
+        item.innerHTML = `
+            <input type="checkbox" data-sub="${safeSub}" checked>
+            <span>r/${safeSub}</span>
+            <span>${(subData.submissions_count + subData.comments_count).toLocaleString()}</span>
+        `;
+        item.querySelector("input").addEventListener("change", (e) => {
+            if (e.target.checked) selectedSubreddits.add(subName);
+            else selectedSubreddits.delete(subName);
+            applyFiltersAndRender();
+        });
+        list.appendChild(item);
+    });
+
+    const timestamps = combinedItems.map(item => Number(item.created_utc)).filter(Boolean);
+    if (timestamps.length > 0) {
+        // en-CA formats as YYYY-MM-DD, which is what date inputs take
+        const toInputDate = (t) => new Date(t * 1000).toLocaleDateString("en-CA");
+        const first = toInputDate(Math.min(...timestamps));
+        const last = toInputDate(Math.max(...timestamps));
+        [$("filter-date-start"), $("filter-date-end")].forEach(input => {
+            input.min = first;
+            input.max = last;
+        });
+    }
+}
+
+function updateSubredditCheckboxes() {
+    document.querySelectorAll("#filter-subreddit-list input[data-sub]").forEach(chk => {
+        chk.checked = selectedSubreddits.has(chk.getAttribute("data-sub"));
+    });
+}
+
+function selectAllSubreddits() {
+    Object.keys(rawSubreddits).forEach(sub => selectedSubreddits.add(sub));
+    updateSubredditCheckboxes();
+}
+
+function showOnlySubreddit(subName) {
+    selectedSubreddits.clear();
+    selectedSubreddits.add(subName);
+    updateSubredditCheckboxes();
+    showTab("tab-history");
+    applyFiltersAndRender();
+}
+
+function resetFilters() {
+    currentKeyword = "";
+    currentType = "all";
+    dateStart = null;
+    dateEnd = null;
+    minScore = null;
+    ["filter-keyword", "filter-date-start", "filter-date-end", "filter-score"].forEach(id => { $(id).value = ""; });
+    $("filter-type").value = "all";
+    $("filter-deleted-only").checked = false;
+    selectedSubreddits.clear();
+    selectAllSubreddits();
+    applyFiltersAndRender();
+}
+
+// Star chart: one star per post or comment, across by date and up by time of day.
+function renderTimeline(animate) {
+    const chartLoaded = typeof Chart !== "undefined";
+    $("chart-timeline").hidden = !chartLoaded;
+    $("timeline-missing").hidden = chartLoaded;
+    if (!chartLoaded) return;
+    if (timelineChart) timelineChart.destroy();
+
+    const star = (item) => {
+        const d = new Date(item.created_utc * 1000);
+        return { x: d.getTime(), y: d.getHours() + d.getMinutes() / 60, item };
+    };
+    const stars = (type) => visibleItems().filter(item => item.created_utc && item.type === type).map(star);
+    const posts = stars("submission");
+    const comments = stars("comment");
+    const times = [...posts, ...comments].map(s => s.x);
+    timelineChart = null;
+    if (times.length === 0) return;
+    const first = Math.min(...times);
+    const last = Math.max(...times);
+    const span = Math.max(last - first, 86400000);
+
+    const css = getComputedStyle(document.documentElement);
+    const color = (name) => css.getPropertyValue(name).trim();
+    const text = { color: color("--dim"), font: { family: "Reddit Sans", size: 13 } };
+    // Bigger score, bigger star; all smaller on narrow screens so they don't pile up
+    const size = (ctx) => (1.6 + Math.log10(Math.abs(ctx.raw?.item.score || 0) + 1) * 1.5)
+        * Math.min(1, Math.max(0.5, ctx.chart.width / 900));
+    const series = (label, data, fill) => ({
+        label, data, backgroundColor: fill, borderWidth: 0, pointRadius: size, pointHoverRadius: (ctx) => size(ctx) + 3, pointHitRadius: 6
+    });
+    const dateLabel = (x) => new Date(x).toLocaleDateString(undefined,
+        span > 120 * 86400000 ? { year: "numeric", month: "short" } : { month: "short", day: "numeric" });
+
+    timelineChart = new Chart($("chart-timeline"), {
+        type: "scatter",
+        data: { datasets: [series("Comments", comments, color("--comments")), series("Posts", posts, color("--posts"))] },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            // Stars come out from the oldest to the newest
+            animation: !animate || calmMotion.matches ? false : {
+                duration: 500,
+                delay: (ctx) => ctx.type === "data" && ctx.mode === "default" && ctx.raw ? (ctx.raw.x - first) / span * 1400 : 0
+            },
+            animations: { x: false, y: false, radius: { from: 0 } },
+            scales: {
+                x: {
+                    min: first - span * 0.015, max: last + span * 0.015,
+                    grid: { display: false }, border: { color: color("--rule") },
+                    ticks: { ...text, maxRotation: 0, autoSkipPadding: 24, includeBounds: false, callback: dateLabel }
+                },
+                y: {
+                    min: 0, max: 24,
+                    grid: { color: color("--tint") }, border: { display: false },
+                    ticks: { ...text, stepSize: 6, callback: (h) => ["12 am", "6 am", "Noon", "6 pm", "12 am"][h / 6] }
+                }
+            },
+            plugins: {
+                legend: { align: "end", labels: { ...text, usePointStyle: true, pointStyle: "circle", boxHeight: 7 } },
+                tooltip: {
+                    backgroundColor: color("--tint"), borderColor: color("--field-edge"), borderWidth: 1,
+                    titleColor: color("--ink"), bodyColor: color("--ink"), footerColor: color("--dim"),
+                    titleFont: text.font, bodyFont: text.font, footerFont: { ...text.font, weight: "normal" },
+                    padding: 10, cornerRadius: 4, displayColors: false,
+                    callbacks: {
+                        title: ([hit]) => `r/${hit.raw.item.subreddit}, score ${(hit.raw.item.score || 0).toLocaleString()}`,
+                        label: ({ raw }) => {
+                            const words = raw.item.title || raw.item.body || "";
+                            return words.length > 60 ? `${words.slice(0, 60)}…` : words;
+                        },
+                        footer: ([hit]) => new Date(hit.raw.x).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+                    }
+                }
+            }
+        }
+    });
+}
+
+function renderWords() {
+    const wordFreq = Object.create(null); // a plain {} already has a "constructor" entry
+    const textData = visibleItems().flatMap(item => [item.title, item.selftext, item.body]).filter(Boolean);
+
+    textData.forEach(text => {
+        const cleanText = text
+            .replace(/https?:\/\/[^\s]+/g, "")
+            .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?"'’]/g, " ")
+            .toLowerCase();
+
+        cleanText.split(/\s+/).forEach(word => {
+            if (word.length > 2 && !STOP_WORDS.has(word) && /^[a-z0-9]+$/.test(word)) {
+                wordFreq[word] = (wordFreq[word] || 0) + 1;
+            }
+        });
+    });
+
+    const topWords = Object.entries(wordFreq).sort((a, b) => b[1] - a[1]).slice(0, 60);
+    const list = $("word-list");
+    list.innerHTML = topWords.length ? "" : "<li>There isn't enough text to count.</li>";
+
+    topWords.forEach(([word, count]) => {
+        const item = document.createElement("li");
+        item.innerHTML = `
+            <button type="button" class="link">
+                <span class="row"><span>${escapeHtml(word)}</span><span>${count.toLocaleString()}</span></span>
+                <span class="bar" style="width: ${(count / topWords[0][1]) * 100}%"></span>
+            </button>
+        `;
+        item.querySelector("button").addEventListener("click", () => {
+            $("filter-keyword").value = word;
+            currentKeyword = word;
+            showTab("tab-history");
+            applyFiltersAndRender();
+        });
+        list.appendChild(item);
+    });
+}
+
+function renderSubredditsTable() {
+    const tbody = $("subreddit-table-body");
+    tbody.innerHTML = "";
+    const maxTotal = Math.max(0, ...Object.values(rawSubreddits).map(d => d.submissions_count + d.comments_count));
+
+    subredditsByActivity().forEach(([subName, data]) => {
+        const total = data.submissions_count + data.comments_count;
+        const average = Math.round((data.total_score / total) * 10) / 10;
+
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+            <td>
+                <button type="button" class="link">r/${escapeHtml(subName)}</button>
+                <span class="bar" style="width: ${(total / maxTotal) * 100}%"></span>
+            </td>
+            <td>${data.submissions_count.toLocaleString()}</td>
+            <td>${data.comments_count.toLocaleString()}</td>
+            <td>${total.toLocaleString()}</td>
+            <td>${data.percentage}%</td>
+            <td>${data.total_score.toLocaleString()}</td>
+            <td>${average.toLocaleString()}</td>
+        `;
+        tr.addEventListener("click", () => showOnlySubreddit(subName));
+        tbody.appendChild(tr);
+    });
+}
+
+function isDeletedOrRemoved(text) {
+    if (!text) return false;
+    const lower = text.toLowerCase();
+    return lower.includes("[deleted]") || lower.includes("[removed]");
+}
+
+function applyFiltersAndRender() {
+    filterItems();
+    currentPage = 1;
+    renderHistoryList();
+}
+
+function filterItems() {
+    const showDeletedOnly = $("filter-deleted-only").checked;
+
+    const items = visibleItems();
+    filteredItems = items.filter(item => {
+        if (currentType === "submissions" && item.type !== "submission") return false;
+        if (currentType === "comments" && item.type !== "comment") return false;
+
+        if (currentKeyword) {
+            if (item.type === "submission") {
+                const titleMatch = item.title && item.title.toLowerCase().includes(currentKeyword);
+                const textMatch = item.selftext && item.selftext.toLowerCase().includes(currentKeyword);
+                if (!titleMatch && !textMatch) return false;
+            } else if (!item.body || !item.body.toLowerCase().includes(currentKeyword)) {
+                return false;
+            }
+        }
+
+        if (!selectedSubreddits.has(item.subreddit)) return false;
+
+        if (item.created_utc) {
+            if (dateStart && item.created_utc < dateStart) return false;
+            if (dateEnd && item.created_utc > dateEnd) return false;
+        }
+
+        if (minScore !== null && (item.score || 0) < minScore) return false;
+
+        if (showDeletedOnly) {
+            if (item.type === "submission") {
+                if (!isDeletedOrRemoved(item.title) && !isDeletedOrRemoved(item.selftext)) return false;
+            } else if (!isDeletedOrRemoved(item.body)) {
+                return false;
+            }
+        }
+
+        return true;
+    });
+
+    filteredItems.sort((a, b) => {
+        if (sortBy === "date-newest") return (b.created_utc || 0) - (a.created_utc || 0);
+        if (sortBy === "date-oldest") return (a.created_utc || 0) - (b.created_utc || 0);
+        if (sortBy === "score-highest") return (b.score || 0) - (a.score || 0);
+        if (sortBy === "score-lowest") return (a.score || 0) - (b.score || 0);
+        return 0;
+    });
+
+    const total = items.length.toLocaleString();
+    const all = older.submission.done && older.comment.done ? `${total} posts and comments` : `${total} loaded so far`;
+    $("result-count").textContent = filteredItems.length === items.length
+        ? all
+        : `${filteredItems.length.toLocaleString()} of ${all}`;
+    $("tab-records-count").textContent = filteredItems.length.toLocaleString();
+    $("tab-subreddit-count").textContent = Object.keys(rawSubreddits).length.toLocaleString();
+    $("btn-export-csv").disabled = $("btn-export-json").disabled = filteredItems.length === 0;
+
+    renderFilterBadges();
+}
+
+function renderFilterBadges() {
+    const container = $("active-filter-badges");
+    container.innerHTML = "";
+
+    const addBadge = (text, clear) => {
+        const badge = document.createElement("button");
+        badge.type = "button";
+        badge.textContent = `${text} ×`;
+        badge.setAttribute("aria-label", `Remove filter: ${text}`);
+        badge.addEventListener("click", () => {
+            clear();
+            applyFiltersAndRender();
+        });
+        container.appendChild(badge);
+    };
+
+    if (currentKeyword) {
+        addBadge(`Contains “${currentKeyword}”`, () => {
+            $("filter-keyword").value = "";
+            currentKeyword = "";
+        });
+    }
+    if (currentType !== "all") {
+        addBadge(currentType === "submissions" ? "Posts only" : "Comments only", () => {
+            $("filter-type").value = "all";
+            currentType = "all";
+        });
+    }
+    const totalSubs = Object.keys(rawSubreddits).length;
+    if (selectedSubreddits.size < totalSubs) {
+        const label = selectedSubreddits.size === 1
+            ? `r/${[...selectedSubreddits][0]}`
+            : `${selectedSubreddits.size} of ${totalSubs} subreddits`;
+        addBadge(label, selectAllSubreddits);
+    }
+    if (dateStart || dateEnd) {
+        const from = $("filter-date-start").value;
+        const to = $("filter-date-end").value;
+        addBadge(from && to ? `${from} to ${to}` : from ? `From ${from}` : `Up to ${to}`, () => {
+            $("filter-date-start").value = "";
+            $("filter-date-end").value = "";
+            dateStart = null;
+            dateEnd = null;
+        });
+    }
+    if (minScore !== null) {
+        addBadge(`Score ${minScore} or higher`, () => {
+            $("filter-score").value = "";
+            minScore = null;
+        });
+    }
+    if ($("filter-deleted-only").checked) {
+        addBadge("Deleted or removed", () => { $("filter-deleted-only").checked = false; });
+    }
+}
+
+function renderHistoryList(atLeast = 0) {
+    $("posts-list-container").innerHTML = "";
+    shownCount = 0;
+    renderPaginationControls();
+
+    if (filteredItems.length === 0) {
+        $("posts-list-container").innerHTML = `
+            <div class="empty">
+                <p>Nothing matches these filters.</p>
+                <button type="button">Clear all filters</button>
+            </div>
+        `;
+        $("posts-list-container").querySelector("button").addEventListener("click", resetFilters);
+    } else if (autoLoad) {
+        appendItems(readyItems().slice(0, atLeast));
+    } else {
+        const startIndex = (currentPage - 1) * itemsPerPage;
+        appendItems(filteredItems.slice(startIndex, startIndex + itemsPerPage));
+    }
+    fillHistory();
+}
+
+function appendItems(items) {
+    const listContainer = $("posts-list-container");
+    listContainer.querySelector(".empty")?.remove();
+    const rows = items.map(renderItem);
+    listContainer.append(...rows);
+    shownCount += items.length;
+
+    // Measured after insertion: only text that really overflows gets a toggle.
+    // All are clamped first and measured second, which keeps it to one layout pass.
+    const bodies = rows.flatMap(row => [...row.querySelectorAll(".item-body")]);
+    bodies.forEach(body => body.classList.add("clamped"));
+    const long = bodies.filter(body => body.scrollHeight > body.clientHeight + 1);
+    bodies.forEach(body => body.classList.toggle("clamped", long.includes(body)));
+    long.forEach(body => {
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "link expand";
+        toggle.textContent = "Show all";
+        toggle.addEventListener("click", () => {
+            toggle.textContent = body.classList.toggle("clamped") ? "Show all" : "Show less";
+        });
+        body.after(toggle);
+    });
+}
+
+const itemTime = (item) => Number(item.created_utc) || 0;
+
+// The oldest loaded item of a type, or undefined if there are none
+function oldestItem(type) {
+    return combinedItems.reduce((oldest, item) =>
+        item.type === type && itemTime(item) && (!oldest || itemTime(item) < itemTime(oldest)) ? item : oldest, undefined);
+}
+
+// Types that still have older items to fetch and that the "Show" filter lets through
+function openTypes() {
+    if (selectedSubreddits.size === 0 && Object.keys(rawSubreddits).length) return []; // "Select none": nothing could match
+    return ["submission", "comment"].filter(type => !older[type].done && (currentType === "all" || currentType === `${type}s`));
+}
+
+/* Posts and comments load separately, so one can reach further back than the other. Rows older than
+   that point wait, otherwise the next batch would push in above what you're reading. */
+function readyItems() {
+    if (sortBy !== "date-newest") return filteredItems;
+    const reached = Math.max(...openTypes().map(type => oldestItem(type)).filter(Boolean).map(itemTime), 0);
+    return filteredItems.filter(item => itemTime(item) >= reached);
+}
+
+function nearEnd() {
+    return !$("tab-history").hidden && !$("results").hidden && !document.hidden
+        && $("load-more").getBoundingClientRect().top < innerHeight + 800;
+}
+
+// Adds rows until the screen is full, then fetches older ones if auto-load is on
+function fillHistory() {
+    if (!older || document.body.classList.contains("waiting")) return;
+    if (autoLoad && nearEnd()) {
+        const ready = readyItems();
+        while (shownCount < ready.length && nearEnd()) {
+            appendItems(ready.slice(shownCount, shownCount + itemsPerPage));
+        }
+        if (nearEnd() && sortBy === "date-newest") loadOlder();
+    }
+    renderLoadStatus();
+}
+
+async function loadOlder() {
+    const state = older;
+    if (state.busy || state.failed) return;
+    // Whichever type has reached back least goes next, so both move through time together
+    const reach = (type) => { const item = oldestItem(type); return item ? itemTime(item) : Infinity; };
+    const type = openTypes().sort((a, b) => reach(b) - reach(a))[0];
+    if (!type) return;
+
+    state.busy = true;
+    renderLoadStatus();
+    const stopMoon = spinMoon($("older-moon"));
+    const page = state[type], oldest = oldestItem(type);
+    const params = new URLSearchParams({ username: profileData.name, kind: type, source: page.source });
+    // One second of overlap, so items posted in the same second aren't skipped
+    if (oldest && page.source === "archive") params.set("before", Math.floor(itemTime(oldest)) + 1);
+    if (oldest && page.source === "reddit") params.set("after", `${type === "submission" ? "t3" : "t1"}_${oldest.id}`);
+
+    try {
+        const response = await fetch(`/api/older?${params}`);
+        if (!response.ok) throw new Error(`Server returned ${response.status}`);
+        const { items } = await response.json();
+        if (state !== older) return; // another profile was opened meanwhile
+        const known = new Set(combinedItems.filter(item => item.type === type).map(item => item.id));
+        const fresh = items.filter(item => !known.has(item.id));
+        if (fresh.length) addItems(type, fresh);
+        // Reddit only lists the newest 1,000 or so of each; the archive goes further back
+        else if (page.source === "reddit" && known.size >= 900) page.source = "archive";
+        else {
+            page.done = true;
+            filterItems();
+        }
+        fillHistory();
+        await new Promise(resolve => setTimeout(resolve, 1000)); // be gentle with the source
+    } catch (error) {
+        console.error("Loading older items failed:", error);
+        state.failed = true;
+    } finally {
+        stopMoon();
+        state.busy = false;
+        if (state === older) fillHistory();
+    }
+}
+
+function addItems(type, fresh) {
+    const allSelected = Object.keys(rawSubreddits).every(sub => selectedSubreddits.has(sub));
+    const lastShown = autoLoad && shownCount ? readyItems()[shownCount - 1] : null;
+    const items = fresh.map(item => cleanItem(item, type));
+    (type === "submission" ? rawSubmissions : rawComments).push(...fresh);
+    combinedItems.push(...items);
+
+    metadata.submissions_total = rawSubmissions.length;
+    metadata.comments_total = rawComments.length;
+    metadata.items_analyzed = combinedItems.length;
+    if (profileData.synthesized) {
+        const score = (list) => list.reduce((sum, item) => sum + (item.score || 0), 0);
+        profileData.link_karma = score(rawSubmissions);
+        profileData.comment_karma = score(rawComments);
+        profileData.total_karma = profileData.link_karma + profileData.comment_karma;
+        profileData.created_utc = Math.min(...combinedItems.map(itemTime).filter(Boolean));
+    }
+
+    rawSubreddits = tallySubreddits();
+    if (allSelected) Object.keys(rawSubreddits).forEach(sub => selectedSubreddits.add(sub));
+    const subList = $("filter-subreddit-list"), scrolled = subList.scrollTop;
+    renderTotals(false);
+    updateSubredditCheckboxes();
+    subList.scrollTop = scrolled;
+    filterItems();
+
+    if (!autoLoad) renderPaginationControls();
+    // Only when a type had nothing loaded before can its items belong above the rows on screen
+    else if (lastShown && items.some(item => itemTime(item) > itemTime(lastShown))) renderHistoryList(shownCount);
+}
+
+function toggleAutoLoad() {
+    autoLoad = !autoLoad;
+    $("btn-auto").setAttribute("aria-pressed", autoLoad);
+    if (autoLoad) {
+        older.failed = false;
+        renderHistoryList(currentPage * itemsPerPage);
+    } else {
+        currentPage = Math.max(1, Math.ceil(shownCount / itemsPerPage));
+        renderHistoryList();
+        $("tab-history").scrollIntoView();
+    }
+}
+
+function renderLoadStatus() {
+    const types = openTypes();
+    const fromArchive = [older.submission, older.comment].some(page => page.source === "archive");
+    const place = !legacy ? "The source" : fromArchive ? "The archive" : "Reddit";
+    const ended = types.length === 0;
+    const waiting = autoLoad && !ended && sortBy !== "date-newest";
+    $("load-more").classList.toggle("idle", !autoLoad);
+    $("older-moon").hidden = !older.busy || ended;
+    $("btn-retry").hidden = !older.failed;
+    const text = !autoLoad ? ""
+        : older.failed ? `${place} didn't answer.`
+        : selectedSubreddits.size === 0 ? "Select a subreddit to keep loading."
+        : ended ? `${place} has nothing older.`
+        : waiting ? "Sort by newest first to keep loading older ones."
+        : older.busy ? "Loading older posts and comments."
+        : "";
+    if ($("older-text").textContent !== text) $("older-text").textContent = text;
+}
+
+function renderItem(item) {
+    const isPost = item.type === "submission";
+    const score = item.score || 0;
+    // Reddit starts everything at 1, so 1 is neutral
+    const scoreClass = score > 1 ? "up" : score < 1 ? "down" : "";
+    const date = item.created_utc
+        ? new Date(item.created_utc * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+        : "date unknown";
+    const text = isPost ? item.selftext : item.body;
+    const link = (label, className) => `<a class="${className}" href="https://www.reddit.com${escapeHtml(item.permalink || "")}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    const sub = `<button type="button" class="link">r/${escapeHtml(item.subreddit)}</button>`;
+
+    const row = document.createElement("article");
+    row.className = `item ${isPost ? "post" : "comment"}`;
+    row.innerHTML = `
+        <div class="score ${scoreClass}" title="Score">${score.toLocaleString()}</div>
+        <div>
+            ${isPost ? link(highlightKeyword(item.title, currentKeyword), "item-title") : ""}
+            <p class="item-meta">${isPost
+                ? `Posted in ${sub}, ${escapeHtml(date)}`
+                : `Commented in ${sub}, ${escapeHtml(date)}, ${item.link_title ? `on ${link(escapeHtml(item.link_title), "")}` : link("view on Reddit", "")}`}</p>
+            ${isPost && item.url && !item.is_self ? `<a class="item-out" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.url)}</a>` : ""}
+            ${text ? `<div class="item-body">${highlightKeyword(text, currentKeyword)}</div>` : ""}
+        </div>
+    `;
+    row.querySelector(".item-meta button").addEventListener("click", () => showOnlySubreddit(item.subreddit));
+    return row;
+}
+
+function highlightKeyword(text, keyword) {
+    if (!text || !keyword) return escapeHtml(text);
+
+    // Split the raw text and escape each piece, so a match can't land inside an entity like &amp;
+    const regex = new RegExp(`(${keyword.replace(/[-\/\\^$*+?.()|[\]{}]/g, "\\$&")})`, "gi");
+    return text.split(regex).map((part, i) => i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)).join("");
+}
+
+function renderPaginationControls() {
+    const container = $("history-pagination");
+    container.innerHTML = "";
+
+    const totalPages = Math.ceil(filteredItems.length / itemsPerPage);
+    if (autoLoad || totalPages <= 1) return;
+
+    const pageButton = (label, step, disabled) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = label;
+        btn.disabled = disabled;
+        btn.addEventListener("click", () => {
+            currentPage += step;
+            renderHistoryList();
+            $("tab-history").scrollIntoView();
+        });
+        return btn;
+    };
+    const info = document.createElement("span");
+    info.textContent = `Page ${currentPage} of ${totalPages}`;
+    container.append(
+        pageButton("Previous", -1, currentPage === 1),
+        info,
+        pageButton("Next", 1, currentPage === totalPages)
+    );
+}
+
+function triggerDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.style.visibility = "hidden";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+}
+
+function csvCell(val) {
+    // Excel runs text starting with these characters as a formula; a leading ' stops that
+    const text = typeof val === "string" && /^[=+\-@\t\r]/.test(val) ? `'${val}` : String(val ?? "");
+    return `"${text.replace(/"/g, '""')}"`;
+}
+
+function exportToCSV() {
+    if (filteredItems.length === 0) return;
+
+    const headers = ["Type", "Subreddit", "Date (UTC)", "Score", "Title/Context", "Content Body", "Reddit URL"];
+    const rows = filteredItems.map(item => {
+        const isSub = item.type === "submission";
+        return [
+            isSub ? "Submission" : "Comment",
+            item.subreddit,
+            item.created_utc ? new Date(item.created_utc * 1000).toISOString() : "",
+            item.score,
+            isSub ? item.title : (item.link_title || "Comment"),
+            isSub ? item.selftext : item.body,
+            `https://www.reddit.com${item.permalink}`
+        ].map(csvCell).join(",");
+    });
+
+    // Excel needs the byte-order mark to read the file as UTF-8
+    const blob = new Blob(["\uFEFF" + [headers.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8;" });
+    triggerDownload(blob, `reddit_scout_${profileData.name}_filtered.csv`);
+}
+
+function exportToJSON() {
+    if (filteredItems.length === 0) return;
+
+    const dataStr = JSON.stringify({
+        profile: profileData,
+        scraped_metadata: metadata,
+        filtered_records: filteredItems
+    }, null, 4);
+
+    const blob = new Blob([dataStr], { type: "application/json;charset=utf-8;" });
+    triggerDownload(blob, `reddit_scout_${profileData.name}_filtered.json`);
+}
