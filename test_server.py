@@ -318,7 +318,20 @@ class HistoryTest(unittest.TestCase):
         self.sources(comments(range(700)), [])
         self.assertEqual(len(self.read_everything(limit=250)), 700)
 
-    def test_dead_backend_is_skipped_after_first_500(self):
+    def test_comments_still_load_when_an_archive_fails_on_posts(self):
+        def fake_fetch(url, headers, max_retries=3, timeout=30):
+            if "pullpush" in url and "/comment/" in url:
+                return {"data": [{"id": "c1", "body": "hi", "created_utc": NOW, "subreddit": "test", "score": 1}]}, 200
+            return None, 403 if "www.reddit.com" in url else 500
+
+        with mock.patch.object(server.RedditScraper, "fetch_url", side_effect=fake_fetch), mock.patch("time.sleep"), mock.patch("builtins.print"):
+            res = server.RedditScraper().analyze_user("bob", limit=100)
+
+        self.assertEqual([c["id"] for c in res["comments"]], ["c1"])
+        self.assertIn("PullPush", res["metadata"]["archive_errors"])
+        self.assertFalse(res["metadata"]["submissions_complete"])
+
+    def test_dead_backend_is_asked_once_for_each_kind(self):
         calls = []
 
         def fake_fetch(url, headers, max_retries=3, timeout=30):
@@ -334,7 +347,7 @@ class HistoryTest(unittest.TestCase):
             res = server.RedditScraper().analyze_user("bob", limit=100)
 
         arctic_calls = [u for u in calls if "arctic-shift" in u]
-        self.assertEqual(len(arctic_calls), 1)  # failed on submissions; skipped on comments
+        self.assertEqual(len(arctic_calls), 2)  # once for posts and once for comments, no further pages
         self.assertEqual(len(res["submissions"]), 50)
         self.assertEqual(len(res["comments"]), 50)
 

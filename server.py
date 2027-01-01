@@ -60,7 +60,7 @@ class RedditScraper:
         self.last_older_errors = {}
         self.older_reddit = None
         self._last_error_detail = None
-        self._dead_backends = {}
+        self._dead_backends = {}  # (backend, kind): error. One kind can fail while the other still works.
 
     def get_headers(self, token=None):
         user_agent = self.config.get("user_agent") or DEFAULT_USER_AGENT
@@ -293,8 +293,8 @@ class RedditScraper:
     def _scrape_listing_archive(self, backend, username, kind, parser, max_items=1000):
         """Fetch up to max_items from one archive backend. Returns (items, reached_end, error)."""
         label = self.ARCHIVE_LABELS.get(backend, backend)
-        if backend in self._dead_backends:
-            return [], False, self._dead_backends[backend]
+        if (backend, kind) in self._dead_backends:
+            return [], False, self._dead_backends[backend, kind]
 
         items = []
         seen_ids = set()
@@ -317,7 +317,7 @@ class RedditScraper:
                 )
                 error = f"{label}: {detail}"
                 if not items and (self._last_error_detail == "Technical difficulties" or code == 500):
-                    self._dead_backends[backend] = error
+                    self._dead_backends[backend, kind] = error
                 break
 
             data = res["data"]
@@ -497,8 +497,8 @@ class RedditScraper:
 
         for backend in self.ARCHIVE_BACKENDS:
             label = self.ARCHIVE_LABELS[backend]
-            if backend in self._dead_backends:
-                self.last_older_errors[label] = self._dead_backends[backend]
+            if (backend, kind) in self._dead_backends:
+                self.last_older_errors[label] = self._dead_backends[backend, kind]
                 continue
             url = self._build_archive_url(backend, username, kind, before=before, size=100)
             timeout = self.ARCHIVE_TIMEOUTS.get(backend, 30)
@@ -509,7 +509,7 @@ class RedditScraper:
                 )
                 self.last_older_errors[label] = detail
                 if self._last_error_detail == "Technical difficulties":
-                    self._dead_backends[backend] = f"{label}: {detail}"
+                    self._dead_backends[backend, kind] = f"{label}: {detail}"
                 continue
             answered = True
             page = [parser(d, label) for d in res["data"]]

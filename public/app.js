@@ -121,7 +121,7 @@ function initApp() {
         target = 0;
         renderLoader();
     });
-    $("btn-retry").addEventListener("click", () => loadUpTo(target));
+    $("btn-retry").addEventListener("click", () => loadUpTo(Math.max(target, visibleItems().length + 1))); // even past the target
     setInterval(() => { if (older?.busy) renderLoader(); }, 1000); // the running seconds
     addEventListener("scroll", fillHistory, { passive: true });
     addEventListener("resize", fillHistory);
@@ -525,7 +525,7 @@ function renderDashboard(data) {
         submission: paging(Boolean(metadata.submissions_on_reddit), Boolean(metadata.submissions_complete)),
         comment: paging(Boolean(metadata.comments_on_reddit), Boolean(metadata.comments_complete)),
         busy: false,
-        failed: false
+        failed: new Set() // types whose source didn't answer; the other type keeps loading
     };
 
     stopInvestigating();
@@ -1163,12 +1163,13 @@ function fillHistory() {
 
 function loadUpTo(count) {
     target = count;
-    older.failed = false;
+    older.failed.clear();
     loadNext();
     renderLoader();
 }
 
-const wantsMore = () => visibleItems().length < target && unfinishedTypes().length > 0;
+const loadableTypes = () => unfinishedTypes().filter(type => !older.failed.has(type));
+const wantsMore = () => visibleItems().length < target && loadableTypes().length > 0;
 
 // Keeps going batch by batch, on any tab, until the target or the end. A new lookup pauses it.
 function loadNext() {
@@ -1177,10 +1178,10 @@ function loadNext() {
 
 async function loadOlder() {
     const state = older;
-    if (state.busy || state.failed) return;
+    if (state.busy || !loadableTypes().length) return;
     // Whichever type has reached back least goes next, so both move through time together
     const reach = (type) => { const item = oldestItem(type); return item ? itemTime(item) : Infinity; };
-    const type = unfinishedTypes().sort((a, b) => reach(b) - reach(a))[0];
+    const type = loadableTypes().sort((a, b) => reach(b) - reach(a))[0];
 
     state.busy = true;
     state.since = Date.now();
@@ -1235,7 +1236,7 @@ async function loadOlder() {
         if (page.source === "reddit") {
             page.source = "archive";
         } else {
-            state.failed = true;
+            state.failed.add(type);
         }
     } finally {
         stopMoon();
@@ -1288,7 +1289,8 @@ function addItems(type, fresh) {
 function renderLoader() {
     const count = visibleItems().length;
     const ended = unfinishedTypes().length === 0;
-    const loading = !ended && !older.failed && (older.busy || wantsMore());
+    const stuck = !ended && !loadableTypes().length;
+    const loading = !ended && !stuck && (older.busy || wantsMore());
     const toTarget = loading && count < target && target !== Infinity;
 
     $("older-moon").hidden = !older.busy;
@@ -1307,16 +1309,17 @@ function renderLoader() {
     const held = filteredItems.length - readyItems().length;
     const waiting = held ? ` ${held.toLocaleString()} older waiting.` : "";
     const text = ended ? `That's everything the sources have.${missing}`
-        : older.failed ? `${place} didn't answer.`
+        : stuck ? `${place} didn't answer.`
+        : older.failed.size ? `${older.failed.has("submission") ? "Posts" : "Comments"} didn't load.${waiting}`
         : since + waiting + (loading && count >= target ? " Stopping…" : "");
     if ($("loader-text").textContent !== text) $("loader-text").textContent = text;
     $("loader-seconds").textContent = older.busy
         ? `Fetching ${older.type === "submission" ? "posts" : "comments"}, ${Math.round((Date.now() - older.since) / 1000)}s`
         : "";
 
-    $("load-form").hidden = loading || ended || older.failed;
+    $("load-form").hidden = loading || ended || stuck;
     $("btn-stop").hidden = !loading || count >= target;
-    $("btn-retry").hidden = !older.failed || ended;
+    $("btn-retry").hidden = !older.failed.size || ended;
 }
 
 function itemArchiveLinks(permalink) {
