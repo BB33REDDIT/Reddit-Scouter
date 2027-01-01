@@ -50,7 +50,7 @@ class RedditScraper:
     }
     ARCHIVE_TIMEOUTS = {
         "arctic_shift": 15,
-        "pullpush": 55,
+        "pullpush": 100,  # it often needs over a minute
     }
 
     def __init__(self, config=None):
@@ -305,7 +305,9 @@ class RedditScraper:
         headers = self.get_headers()
         timeout = self.ARCHIVE_TIMEOUTS.get(backend, 30)
 
-        while len(items) < max_items:
+        # Counts PullPush's repeats too, so results show after one slow page; the next batch fetches the rest
+        rows = 0
+        while rows < max_items:
             page += 1
             size = 100  # always a full page: a shorter one can hold nothing but the one-second overlap
             url = self._build_archive_url(backend, username, kind, before=before, size=size)
@@ -325,6 +327,7 @@ class RedditScraper:
                 reached_end = True
                 break
 
+            rows += len(data)
             new_count = 0
             oldest_created = None
             for d in data:
@@ -392,6 +395,7 @@ class RedditScraper:
         fallback_items = []
         any_success = False
         all_answering_reached_end = True
+        floor = None
         errors = {}
         active_sources = []
 
@@ -407,6 +411,8 @@ class RedditScraper:
                 any_success = True
                 if not reached_end:
                     all_answering_reached_end = False
+                    # Below this only the other archive was heard from, so that waits for the next page
+                    floor = max(filter(None, (floor, self._oldest_time(items))), default=None)
             if items:
                 active_sources.append(label)
 
@@ -419,7 +425,7 @@ class RedditScraper:
                 else:
                     by_id[item_id] = item
 
-        merged = list(by_id.values()) + fallback_items
+        merged = self._not_below(floor, list(by_id.values()) + fallback_items)
         merged.sort(key=lambda it: it.get("created_utc") or 0, reverse=True)
         complete = any_success and all_answering_reached_end and len(merged) <= max_items
         return merged[:max_items], complete, errors, active_sources

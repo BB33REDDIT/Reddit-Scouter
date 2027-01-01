@@ -390,6 +390,15 @@ class HistoryTest(unittest.TestCase):
             self.sources([], newest_first[:duplicates] + newest_first)
             self.assertEqual(len(self.read_everything(limit=limit)), total, limit)
 
+    def test_repeated_items_do_not_cost_another_page(self):
+        newest_first = comments(range(150))
+        self.sources([], newest_first[:2] + newest_first)
+        with mock.patch.object(server.RedditScraper, "fetch_url", autospec=True, side_effect=server.RedditScraper.fetch_url) as fetch:
+            found = server.RedditScraper().analyze_user("bob", 100)["comments"]
+        self.assertEqual(len(found), 98)
+        self.assertEqual(sum("search/comment" in call.args[1] for call in fetch.call_args_list), 1)
+        self.assertEqual(len(self.read_everything()), 150)  # the rest still arrives
+
     def test_251_to_300_live_items_at_limit_250_are_not_marked_deleted(self):
         everything = comments(range(260))
         self.sources(everything, [], reddit=everything)
