@@ -882,7 +882,7 @@ function renderHistoryList(atLeast = 0) {
         `;
         $("posts-list-container").querySelector("button").addEventListener("click", resetFilters);
     } else {
-        appendItems(readyItems().slice(0, atLeast));
+        appendItems(filteredItems.slice(0, atLeast));
     }
     fillHistory();
 }
@@ -923,11 +923,11 @@ function oldestItem(type) {
 const unfinishedTypes = () => ["submission", "comment"].filter(type => !older[type].done);
 
 /* Posts and comments load separately, so one can reach further back than the other. Rows older than
-   that point wait, otherwise the next batch would push in above what you're reading. */
+   that point wait, otherwise the next batch would push in above what you're reading. A filtered list
+   shows every match at once: with only a few, waiting looks like nothing was found. */
 function readyItems() {
-    if (sortBy !== "date-newest") return filteredItems;
-    const types = unfinishedTypes().filter(type => currentType === "all" || currentType === `${type}s`);
-    const reached = Math.max(...types.map(type => oldestItem(type)).filter(Boolean).map(itemTime), 0);
+    if (sortBy !== "date-newest" || filteredItems.length < visibleItems().length) return filteredItems;
+    const reached = Math.max(...unfinishedTypes().map(oldestItem).filter(Boolean).map(itemTime), 0);
     return filteredItems.filter(item => itemTime(item) >= reached);
 }
 
@@ -1035,7 +1035,11 @@ async function loadOlder() {
 
 function addItems(type, fresh) {
     const allSelected = Object.keys(rawSubreddits).every(sub => selectedSubreddits.has(sub));
-    const lastShown = shownCount ? readyItems()[shownCount - 1] : null;
+    // The rows on screen are always the first ones of filteredItems
+    const rowTop = (index) => $("posts-list-container").children[index].getBoundingClientRect().top;
+    const lastShown = filteredItems[shownCount - 1];
+    const firstInView = filteredItems.slice(0, shownCount).findIndex((_, index) => rowTop(index) >= 0);
+    const reading = filteredItems[firstInView], top = reading && rowTop(firstInView);
     const items = fresh.map(item => cleanItem(item, type));
     (type === "submission" ? rawSubmissions : rawComments).push(...fresh);
     combinedItems.push(...items);
@@ -1059,9 +1063,12 @@ function addItems(type, fresh) {
     subList.scrollTop = scrolled;
     filterItems();
 
-    // In date order new items go below the rows on screen, unless a type had nothing loaded before.
-    // In any other order they can belong anywhere.
-    if (lastShown && (sortBy !== "date-newest" || items.some(item => itemTime(item) > itemTime(lastShown)))) renderHistoryList(shownCount);
+    // New items that belong between the rows on screen: draw those again, without moving what you're reading
+    const shown = filteredItems.indexOf(lastShown) + 1;
+    if (shown > shownCount) {
+        renderHistoryList(shown);
+        if (firstInView > 0) scrollBy({ top: rowTop(filteredItems.indexOf(reading)) - top, behavior: "instant" });
+    }
 }
 
 function renderLoader() {
@@ -1083,10 +1090,12 @@ function renderLoader() {
     const since = reached ? ` back to ${new Date(reached * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}` : "";
     const missing = Object.keys(metadata.archive_errors || {}).length ? " Some may be missing: see the archive notice." : "";
     const place = [older.submission, older.comment].some(page => page.source === "archive") ? "The archives" : "Reddit";
+    const held = filteredItems.length - readyItems().length;
+    const waiting = held ? ` ${held.toLocaleString()} older ${held === 1 ? "item shows" : "items show"} up once the gap before ${held === 1 ? "it" : "them"} is loaded.` : "";
     const text = ended ? `That's everything the sources have.${missing}`
         : older.failed ? `${place} didn't answer.`
-        : loading ? `Loaded newest first, complete${since || " so far"}.${count >= target ? " Stopping after this batch." : ""}`
-        : `Loaded newest first, complete${since || " so far"}. There is more to load.`;
+        : loading ? `Loaded newest first, complete${since || " so far"}.${count >= target ? " Stopping after this batch." : ""}${waiting}`
+        : `Loaded newest first, complete${since || " so far"}. There is more to load.${waiting}`;
     if ($("loader-text").textContent !== text) $("loader-text").textContent = text;
     $("loader-seconds").textContent = older.busy
         ? `Fetching ${older.type === "submission" ? "posts" : "comments"}, ${Math.round((Date.now() - older.since) / 1000)}s`
